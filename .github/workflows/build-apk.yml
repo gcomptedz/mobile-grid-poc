@@ -35,6 +35,11 @@ jobs:
           mkdir -p apk-build/app/src/main/java/com/mobilegrid/worker
           mkdir -p apk-build/app/src/main/res/layout
 
+          cat << 'EOF' > apk-build/gradle.properties
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
+
           cat << 'EOF' > apk-build/settings.gradle
           pluginManagement {
               repositories {
