@@ -34,6 +34,7 @@ jobs:
         run: |
           mkdir -p apk-build/app/src/main/java/com/mobilegrid/worker
           mkdir -p apk-build/app/src/main/res/layout
+          mkdir -p apk-build/app/src/main/res/xml
 
           cat << 'EOF' > apk-build/gradle.properties
           android.useAndroidX=true
@@ -84,6 +85,10 @@ jobs:
                   versionName "0.1-poc"
               }
 
+              buildFeatures {
+                  buildConfig true
+              }
+
               buildTypes {
                   release {
                       minifyEnabled false
@@ -105,16 +110,34 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > apk-build/app/src/main/res/xml/file_paths.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths>
+              <cache-path name="updates" path="." />
+          </paths>
+          EOF
+
           cat << 'EOF' > apk-build/app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
               <application
                   android:label="GridWorker PoC"
                   android:theme="@style/Theme.AppCompat.Light.DarkActionBar"
                   android:usesCleartextTraffic="true">
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
+
                   <activity
                       android:name=".MainActivity"
                       android:exported="true">
@@ -139,9 +162,9 @@ jobs:
                   android:id="@+id/etServerUrl"
                   android:layout_width="match_parent"
                   android:layout_height="wrap_content"
-                  android:hint="http://192.168.1.50:8000"
+                  android:hint="http://192.168.100.14:8000"
                   android:inputType="textUri"
-                  android:text="http://192.168.1.50:8000" />
+                  android:text="http://192.168.100.14:8000" />
 
               <Button
                   android:id="@+id/btnToggle"
@@ -163,6 +186,8 @@ jobs:
           cat << 'EOF' > apk-build/app/src/main/java/com/mobilegrid/worker/MainActivity.kt
           package com.mobilegrid.worker
 
+          import android.content.Intent
+          import android.net.Uri
           import android.os.Bundle
           import android.os.PowerManager
           import android.util.Base64
@@ -170,6 +195,7 @@ jobs:
           import android.widget.EditText
           import android.widget.TextView
           import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.content.FileProvider
           import com.github.junrar.Archive
           import com.github.junrar.exception.RarException
           import org.json.JSONObject
@@ -232,6 +258,60 @@ jobs:
                       if (it.isHeld) it.release()
                   }
                   wakeLock = null
+              }
+
+              private fun checkAndInstallUpdate(baseUrl: String, tvStatus: TextView): Boolean {
+                  return try {
+                      val conn = (URL("$baseUrl/version").openConnection() as HttpURLConnection).apply {
+                          requestMethod = "GET"
+                          connectTimeout = 4000
+                          readTimeout = 4000
+                      }
+                      val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                      conn.disconnect()
+
+                      val json = JSONObject(body)
+                      val remoteCode = json.optInt("version_code", BuildConfig.VERSION_CODE)
+                      val apkAvailable = json.optBoolean("apk_available", false)
+                      val apkUrl = json.optString("apk_url", "$baseUrl/apk")
+
+                      if (remoteCode > BuildConfig.VERSION_CODE && apkAvailable) {
+                          runOnUiThread {
+                              tvStatus.text = "Mise à jour v$remoteCode détectée, téléchargement..."
+                          }
+                          val apkFile = File(cacheDir, "update.apk")
+                          val dlConn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                              connectTimeout = 10000
+                              readTimeout = 20000
+                          }
+                          dlConn.inputStream.use { input ->
+                              FileOutputStream(apkFile).use { out ->
+                                  input.copyTo(out)
+                              }
+                          }
+                          dlConn.disconnect()
+
+                          val uri: Uri = FileProvider.getUriForFile(
+                              this,
+                              "${BuildConfig.APPLICATION_ID}.fileprovider",
+                              apkFile
+                          )
+                          val intent = Intent(Intent.ACTION_VIEW).apply {
+                              setDataAndType(uri, "application/vnd.android.package-archive")
+                              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          }
+                          runOnUiThread {
+                              tvStatus.text = "Installation de la mise à jour..."
+                              startActivity(intent)
+                          }
+                          true
+                      } else {
+                          false
+                      }
+                  } catch (_: Exception) {
+                      false
+                  }
               }
 
               private fun indexToCandidate(idx: Long): String? {
@@ -319,6 +399,15 @@ jobs:
 
               private fun startLoop(baseUrl: String, tvStatus: TextView, btnToggle: Button) {
                   thread(start = true) {
+                      if (checkAndInstallUpdate(baseUrl, tvStatus)) {
+                          running = false
+                          runOnUiThread {
+                              btnToggle.text = "Démarrer le worker"
+                          }
+                          releaseWakeLock()
+                          return@thread
+                      }
+
                       var batchesDone = 0
                       while (running) {
                           try {
