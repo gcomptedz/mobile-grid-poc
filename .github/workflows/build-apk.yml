@@ -100,8 +100,9 @@ jobs:
           }
 
           dependencies {
-              implementation 'androidx.appcompat:appcompat:1.6.1'
-          }
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'com.github.junrar:junrar:7.5.5'
+}
           EOF
 
           cat << 'EOF' > apk-build/app/src/main/AndroidManifest.xml
