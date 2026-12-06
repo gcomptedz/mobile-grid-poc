@@ -100,9 +100,9 @@ jobs:
           }
 
           dependencies {
-    implementation 'androidx.appcompat:appcompat:1.6.1'
-    implementation 'com.github.junrar:junrar:7.5.5'
-}
+              implementation 'androidx.appcompat:appcompat:1.6.1'
+              implementation 'com.github.junrar:junrar:7.5.5'
+          }
           EOF
 
           cat << 'EOF' > apk-build/app/src/main/AndroidManifest.xml
@@ -165,13 +165,19 @@ jobs:
 
           import android.os.Bundle
           import android.os.PowerManager
+          import android.util.Base64
           import android.widget.Button
           import android.widget.EditText
           import android.widget.TextView
           import androidx.appcompat.app.AppCompatActivity
+          import com.github.junrar.Archive
+          import com.github.junrar.exception.RarException
           import org.json.JSONObject
           import java.io.BufferedReader
+          import java.io.File
+          import java.io.FileOutputStream
           import java.io.InputStreamReader
+          import java.io.OutputStream
           import java.io.OutputStreamWriter
           import java.net.HttpURLConnection
           import java.net.URL
@@ -248,8 +254,34 @@ jobs:
                   return null
               }
 
-              private fun testCandidate(candidate: String): Boolean {
-                  return candidate == "test"
+              private fun writeHeaderSlice(jobId: Int, headerB64: String): File {
+                  val chunkFile = File(cacheDir, "chunk_$jobId.rar")
+                  val bytes = Base64.decode(headerB64, Base64.DEFAULT)
+                  FileOutputStream(chunkFile).use { out ->
+                      out.write(bytes)
+                  }
+                  return chunkFile
+              }
+
+              private fun testRarPassword(chunkFile: File, password: String): Boolean {
+                  return try {
+                      Archive(chunkFile, password).use { archive ->
+                          if (archive.isEncrypted) {
+                              val header = archive.fileHeaders.firstOrNull() ?: return false
+                              val dummyOut = object : OutputStream() {
+                                  override fun write(b: Int) {}
+                              }
+                              archive.extractFile(header, dummyOut)
+                              true
+                          } else {
+                              true
+                          }
+                      }
+                  } catch (_: RarException) {
+                      false
+                  } catch (_: Exception) {
+                      false
+                  }
               }
 
               private fun httpGetJob(baseUrl: String): JSONObject {
@@ -304,21 +336,31 @@ jobs:
                                   val jobId = job.getInt("job_id")
                                   val start = job.getLong("start")
                                   val end = job.getLong("end")
+                                  val headerB64 = job.optString("header_b64", "")
+
                                   var foundPwd: String? = null
                                   var tested = 0L
+                                  var chunkFile: File? = null
 
                                   runOnUiThread {
-                                      tvStatus.text = "Lot #$jobId [$start..$end] en cours..."
+                                      tvStatus.text = "Lot #$jobId [$start..$end] (extrait RAR)..."
                                   }
 
-                                  for (idx in start until end) {
-                                      if (!running) break
-                                      val cand = indexToCandidate(idx) ?: break
-                                      tested++
-                                      if (testCandidate(cand)) {
-                                          foundPwd = cand
-                                          break
+                                  try {
+                                      if (headerB64.isNotEmpty()) {
+                                          chunkFile = writeHeaderSlice(jobId, headerB64)
+                                          for (idx in start until end) {
+                                              if (!running) break
+                                              val cand = indexToCandidate(idx) ?: break
+                                              tested++
+                                              if (testRarPassword(chunkFile, cand)) {
+                                                  foundPwd = cand
+                                                  break
+                                              }
+                                          }
                                       }
+                                  } finally {
+                                      chunkFile?.delete()
                                   }
 
                                   httpPostResult(baseUrl, jobId, foundPwd != null, foundPwd, tested)
