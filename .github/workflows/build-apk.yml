@@ -20,6 +20,14 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          api-level: 34
+          build-tools: "34.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.7"
 
       - name: Create minimal Android worker project
         run: |
@@ -220,7 +228,6 @@ jobs:
               }
 
               private fun testCandidate(candidate: String): Boolean {
-                  // PoC léger : remplacez cette logique par un vrai test d'archive ou votre futur lot OCR/image
                   return candidate == "test"
               }
 
@@ -316,7 +323,6 @@ jobs:
       - name: Build debug APK
         run: |
           cd apk-build
-          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "platform-tools"
           gradle assembleDebug --no-daemon
 
       - name: Upload APK artifact
