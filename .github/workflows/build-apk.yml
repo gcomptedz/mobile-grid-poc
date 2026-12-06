@@ -10,10 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -30,11 +30,65 @@ jobs:
           yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
           yes | sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
-      - name: Create minimal Android worker project
+      - name: Create Android worker project and custom icon
         run: |
           mkdir -p apk-build/app/src/main/java/com/mobilegrid/worker
           mkdir -p apk-build/app/src/main/res/layout
           mkdir -p apk-build/app/src/main/res/xml
+          for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+            mkdir -p "apk-build/app/src/main/res/$d"
+          done
+
+          python3 - << 'PYEOF'
+          import struct, zlib, math, os
+
+          def make_png(size):
+              # Fond bleu nuit #0F172A, anneau cyan #00E5FF et éclair/croix centrale dorée #FFC107
+              rows = []
+              cx = cy = (size - 1) / 2.0
+              r_outer = size * 0.44
+              r_inner = size * 0.34
+              for y in range(size):
+                  row = bytearray()
+                  for x in range(size):
+                      dx = x - cx
+                      dy = y - cy
+                      dist = math.hypot(dx, dy)
+                      # Barre diagonale éclair
+                      on_bolt = abs(dx + dy * 0.45) < (size * 0.08) and abs(dy) < (size * 0.28)
+                      if on_bolt:
+                          r, g, b, a = 255, 193, 7, 255
+                      elif r_inner <= dist <= r_outer:
+                          r, g, b, a = 0, 229, 255, 255
+                      elif dist < r_inner:
+                          r, g, b, a = 23, 37, 64, 255
+                      else:
+                          r, g, b, a = 15, 23, 42, 255
+                      row.extend((r, g, b, a))
+                  rows.append(b"\x00" + bytes(row))
+              raw = b"".join(rows)
+
+              def chunk(tag, data):
+                  crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+                  return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", crc)
+
+              ihdr = struct.pack("!IIBBBBB", size, size, 8, 6, 0, 0, 0)
+              idat = zlib.compress(raw, level=9)
+              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          for folder, sz in sizes.items():
+              png_bytes = make_png(sz)
+              for name in ("ic_launcher.png", "ic_launcher_round.png"):
+                  with open(os.path.join("apk-build/app/src/main/res", folder, name), "wb") as f:
+                      f.write(png_bytes)
+          PYEOF
 
           cat << 'EOF' > apk-build/gradle.properties
           android.useAndroidX=true
@@ -81,8 +135,8 @@ jobs:
                   applicationId "com.mobilegrid.worker"
                   minSdk 24
                   targetSdk 34
-                  versionCode 1
-                  versionName "0.1-poc"
+                  versionCode 3
+                  versionName "0.3-poc"
               }
 
               buildFeatures {
@@ -125,6 +179,8 @@ jobs:
               <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
               <application
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
                   android:label="GridWorker PoC"
                   android:theme="@style/Theme.AppCompat.Light.DarkActionBar"
                   android:usesCleartextTraffic="true">
@@ -158,6 +214,15 @@ jobs:
               android:orientation="vertical"
               android:padding="16dp">
 
+              <TextView
+                  android:id="@+id/tvVersion"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginBottom="8dp"
+                  android:text="Version : chargement..."
+                  android:textStyle="bold"
+                  android:textSize="14sp" />
+
               <EditText
                   android:id="@+id/etServerUrl"
                   android:layout_width="match_parent"
@@ -166,19 +231,34 @@ jobs:
                   android:inputType="textUri"
                   android:text="http://192.168.100.14:8000" />
 
-              <Button
-                  android:id="@+id/btnToggle"
+              <LinearLayout
                   android:layout_width="match_parent"
                   android:layout_height="wrap_content"
                   android:layout_marginTop="12dp"
-                  android:text="Démarrer le worker" />
+                  android:orientation="horizontal">
+
+                  <Button
+                      android:id="@+id/btnToggle"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:text="Arrêter" />
+
+                  <Button
+                      android:id="@+id/btnCheckUpdate"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="8dp"
+                      android:layout_weight="1"
+                      android:text="Vérifier MAJ" />
+              </LinearLayout>
 
               <TextView
                   android:id="@+id/tvStatus"
                   android:layout_width="match_parent"
                   android:layout_height="wrap_content"
                   android:layout_marginTop="16dp"
-                  android:text="État : arrêté"
+                  android:text="État : démarrage..."
                   android:textSize="16sp" />
           </LinearLayout>
           EOF
@@ -215,35 +295,59 @@ jobs:
               private var running = false
               private var wakeLock: PowerManager.WakeLock? = null
 
-              private val alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
-              private val maxLen = 4
-
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   setContentView(R.layout.activity_main)
 
+                  val tvVersion = findViewById<TextView>(R.id.tvVersion)
                   val etUrl = findViewById<EditText>(R.id.etServerUrl)
                   val btnToggle = findViewById<Button>(R.id.btnToggle)
+                  val btnCheckUpdate = findViewById<Button>(R.id.btnCheckUpdate)
                   val tvStatus = findViewById<TextView>(R.id.tvStatus)
 
+                  tvVersion.text = "Version installée : v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})"
+
+                  fun startWorker() {
+                      val baseUrl = etUrl.text.toString().trim().trimEnd('/')
+                      if (baseUrl.isEmpty()) {
+                          tvStatus.text = "État : URL invalide"
+                          return
+                      }
+                      running = true
+                      btnToggle.text = "Arrêter"
+                      acquireWakeLock()
+                      startLoop(baseUrl, tvStatus, btnToggle)
+                  }
+
+                  fun stopWorker() {
+                      running = false
+                      btnToggle.text = "Démarrer le worker"
+                      releaseWakeLock()
+                      tvStatus.text = "État : arrêté"
+                  }
+
                   btnToggle.setOnClickListener {
-                      if (!running) {
-                          val baseUrl = etUrl.text.toString().trim().trimEnd('/')
-                          if (baseUrl.isEmpty()) {
-                              tvStatus.text = "État : URL invalide"
-                              return@setOnClickListener
-                          }
-                          running = true
-                          btnToggle.text = "Arrêter"
-                          acquireWakeLock()
-                          startLoop(baseUrl, tvStatus, btnToggle)
-                      } else {
+                      if (!running) startWorker() else stopWorker()
+                  }
+
+                  btnCheckUpdate.setOnClickListener {
+                      val baseUrl = etUrl.text.toString().trim().trimEnd('/')
+                      if (baseUrl.isEmpty()) {
+                          tvStatus.text = "État : URL invalide"
+                          return@setOnClickListener
+                      }
+                      tvStatus.text = "Vérification de mise à jour..."
+                      thread(start = true) {
+                          val wasRunning = running
                           running = false
-                          btnToggle.text = "Démarrer le worker"
-                          releaseWakeLock()
-                          tvStatus.text = "État : arrêté"
+                          val updated = checkAndInstallUpdate(baseUrl, tvStatus, verbose = true)
+                          if (!updated && wasRunning) {
+                              running = true
+                          }
                       }
                   }
+
+                  startWorker()
               }
 
               private fun acquireWakeLock() {
@@ -260,7 +364,19 @@ jobs:
                   wakeLock = null
               }
 
-              private fun checkAndInstallUpdate(baseUrl: String, tvStatus: TextView): Boolean {
+              private fun totalSpace(alphabet: String, maxLen: Int): Long {
+                  if (alphabet.isEmpty() || maxLen < 1) return 0L
+                  val base = alphabet.length.toLong()
+                  var total = 0L
+                  for (length in 1..maxLen) {
+                      var count = 1L
+                      for (i in 0 until length) count *= base
+                      total += count
+                  }
+                  return total
+              }
+
+              private fun checkAndInstallUpdate(baseUrl: String, tvStatus: TextView, verbose: Boolean = false): Boolean {
                   return try {
                       val conn = (URL("$baseUrl/version").openConnection() as HttpURLConnection).apply {
                           requestMethod = "GET"
@@ -272,17 +388,18 @@ jobs:
 
                       val json = JSONObject(body)
                       val remoteCode = json.optInt("version_code", BuildConfig.VERSION_CODE)
+                      val remoteName = json.optString("version_name", "")
                       val apkAvailable = json.optBoolean("apk_available", false)
                       val apkUrl = json.optString("apk_url", "$baseUrl/apk")
 
                       if (remoteCode > BuildConfig.VERSION_CODE && apkAvailable) {
                           runOnUiThread {
-                              tvStatus.text = "Mise à jour v$remoteCode détectée, téléchargement..."
+                              tvStatus.text = "MAJ v$remoteName (#$remoteCode) trouvée, téléchargement..."
                           }
                           val apkFile = File(cacheDir, "update.apk")
                           val dlConn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
                               connectTimeout = 10000
-                              readTimeout = 20000
+                              readTimeout = 25000
                           }
                           dlConn.inputStream.use { input ->
                               FileOutputStream(apkFile).use { out ->
@@ -302,19 +419,30 @@ jobs:
                               addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                           }
                           runOnUiThread {
-                              tvStatus.text = "Installation de la mise à jour..."
+                              tvStatus.text = "Lancement installation MAJ #$remoteCode..."
                               startActivity(intent)
                           }
                           true
                       } else {
+                          if (verbose) {
+                              runOnUiThread {
+                                  tvStatus.text = "Aucune MAJ (serveur=#$remoteCode, apk=$apkAvailable)"
+                              }
+                          }
                           false
                       }
-                  } catch (_: Exception) {
+                  } catch (e: Exception) {
+                      if (verbose) {
+                          runOnUiThread {
+                              tvStatus.text = "Erreur MAJ : ${e.message}"
+                          }
+                      }
                       false
                   }
               }
 
-              private fun indexToCandidate(idx: Long): String? {
+              private fun indexToCandidate(idx: Long, alphabet: String, maxLen: Int): String? {
+                  if (alphabet.isEmpty()) return null
                   val base = alphabet.length.toLong()
                   var current = idx
                   for (length in 1..maxLen) {
@@ -399,7 +527,7 @@ jobs:
 
               private fun startLoop(baseUrl: String, tvStatus: TextView, btnToggle: Button) {
                   thread(start = true) {
-                      if (checkAndInstallUpdate(baseUrl, tvStatus)) {
+                      if (checkAndInstallUpdate(baseUrl, tvStatus, verbose = false)) {
                           running = false
                           runOnUiThread {
                               btnToggle.text = "Démarrer le worker"
@@ -413,6 +541,17 @@ jobs:
                           try {
                               val job = httpGetJob(baseUrl)
                               val status = job.optString("status", "")
+                              if (status == "paused" || status == "wait_running") {
+                                  runOnUiThread {
+                                      tvStatus.text = if (status == "paused") {
+                                          "État : en attente du serveur..."
+                                      } else {
+                                          "État : attente fin lots actifs..."
+                                      }
+                                  }
+                                  Thread.sleep(1500)
+                                  continue
+                              }
                               if (status == "stop" || status == "empty") {
                                   runOnUiThread {
                                       running = false
@@ -425,14 +564,26 @@ jobs:
                                   val jobId = job.getInt("job_id")
                                   val start = job.getLong("start")
                                   val end = job.getLong("end")
+                                  val alphabet = job.optString("alphabet", "0123456789")
+                                  val maxLen = job.optInt("max_len", 4)
+                                  val fullFile = job.optBoolean("full_file", false)
                                   val headerB64 = job.optString("header_b64", "")
+                                  val total = totalSpace(alphabet, maxLen)
+                                  val pct = if (total > 0L) (end.toDouble() / total.toDouble()) * 100.0 else 0.0
+                                  val modeTag = if (fullFile) "COMPLET" else "EXTRAIT"
 
                                   var foundPwd: String? = null
                                   var tested = 0L
                                   var chunkFile: File? = null
 
                                   runOnUiThread {
-                                      tvStatus.text = "Lot #$jobId [$start..$end] (extrait RAR)..."
+                                      tvStatus.text = String.format(
+                                          java.util.Locale.US,
+                                          "Lot #%d (%.1f%%) [%s]...",
+                                          jobId,
+                                          pct,
+                                          modeTag
+                                      )
                                   }
 
                                   try {
@@ -440,7 +591,7 @@ jobs:
                                           chunkFile = writeHeaderSlice(jobId, headerB64)
                                           for (idx in start until end) {
                                               if (!running) break
-                                              val cand = indexToCandidate(idx) ?: break
+                                              val cand = indexToCandidate(idx, alphabet, maxLen) ?: break
                                               tested++
                                               if (testRarPassword(chunkFile, cand)) {
                                                   foundPwd = cand
@@ -455,8 +606,13 @@ jobs:
                                   httpPostResult(baseUrl, jobId, foundPwd != null, foundPwd, tested)
                                   batchesDone++
                                   runOnUiThread {
-                                      tvStatus.text = "Lots terminés : $batchesDone | Dernier : #$jobId" +
-                                          (foundPwd?.let { " | TROUVÉ : $it" } ?: "")
+                                      tvStatus.text = String.format(
+                                          java.util.Locale.US,
+                                          "Lots : %d | %.1f%% | Dernier : #%d",
+                                          batchesDone,
+                                          pct,
+                                          jobId
+                                      ) + (foundPwd?.let { " | TROUVÉ : $it" } ?: "")
                                   }
                               }
                           } catch (e: Exception) {
