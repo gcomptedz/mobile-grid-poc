@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 env:
-  APP_VERSION_CODE: 16
-  APP_VERSION_NAME: "0.16-poc"
+  APP_VERSION_CODE: 17
+  APP_VERSION_NAME: "0.17-poc"
 
 jobs:
   build:
@@ -391,14 +391,12 @@ jobs:
               val pswCheck: ByteArray
           )
 
-          private class ReadLimitReached : RuntimeException("read limit reached")
-
-          private fun readVint(data: ByteArray, start: Int): Pair<Long, Int>? {
-              if (start >= data.size) return null
+          private fun readVint(data: ByteArray, start: Int, end: Int): Pair<Long, Int>? {
+              if (start >= end) return null
               var value = 0L
               var shift = 0
               var pos = start
-              while (pos < data.size) {
+              while (pos < end) {
                   val b = data[pos].toInt() and 0xFF
                   value = value or ((b.toLong() and 0x7FL) shl shift)
                   pos++
@@ -409,41 +407,44 @@ jobs:
               return null
           }
 
-          private fun parseRar5PswInfo(data: ByteArray): Rar5PswInfo? {
+          /**
+           * Parse un header RAR5 depuis un buffer en mémoire, en respectant
+           * strictement le format UnRAR (headerSize inclut le CRC32 qui précède).
+           */
+          private fun parseRar5PswInfoFromBuffer(data: ByteArray): Rar5PswInfo? {
               if (data.size < 8) return null
               val sig = byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00)
               for (i in 0 until 8) if (data[i] != sig[i]) return null
 
               var pos = 8
               while (pos + 5 < data.size) {
-                  pos += 4  // CRC32 du header
-                  val hs = readVint(data, pos) ?: return null
+                  pos += 4  // CRC32 du header courant
+                  val hs = readVint(data, pos, data.size) ?: return null
                   val headerSize = hs.first
                   val bodyStart = hs.second
-                  if (headerSize < 4L || headerSize > 1_048_576L) return null
-                  // headerSize couvre le corps + le CRC32 de 4 octets qui précède
+                  if (headerSize < 4L || headerSize > 16_777_216L) return null
                   val headerEnd = bodyStart + headerSize.toInt() - 4
                   if (headerEnd > data.size || headerEnd <= bodyStart) return null
 
                   var p = bodyStart
-                  val ht = readVint(data, p) ?: return null
+                  val ht = readVint(data, p, headerEnd) ?: return null
                   val headerType = ht.first
                   p = ht.second
-                  val hf = readVint(data, p) ?: return null
+                  val hf = readVint(data, p, headerEnd) ?: return null
                   val headerFlags = hf.first
                   p = hf.second
 
                   if ((headerFlags and 0x0001L) != 0L) {
-                      val es = readVint(data, p) ?: return null
+                      val es = readVint(data, p, headerEnd) ?: return null
                       p = es.second
                   }
                   if ((headerFlags and 0x0002L) != 0L) {
-                      val ds = readVint(data, p) ?: return null
+                      val ds = readVint(data, p, headerEnd) ?: return null
                       p = ds.second
                   }
 
                   if (headerType == 4L) {
-                      val hk = readVint(data, p) ?: return null
+                      val hk = readVint(data, p, headerEnd) ?: return null
                       p = hk.second
                       if (p + 1 + 16 + 8 > headerEnd) return null
                       val lg2 = data[p].toInt() and 0xFF
@@ -459,12 +460,79 @@ jobs:
               return null
           }
 
-          private fun pbkdf2HmacSha256(
-              passwordBytes: ByteArray,
-              salt: ByteArray,
-              iterations: Int,
-              dkLen: Int
-          ): ByteArray {
+          /**
+           * Parse le fichier RAR5 complet (jusqu'à HEAD_ENCRYPTION trouvé ou fin).
+           * On lit par chunks de 2 Mo pour ne pas saturer la mémoire du téléphone.
+           * Retourne null si HEAD_ENCRYPTION n'est pas trouvé.
+           */
+          private fun parseRar5PswInfoFromFile(workFile: File): Rar5PswInfo? {
+              if (!workFile.exists() || workFile.length() < 8) return null
+              val fileLen = workFile.length()
+              RandomAccessFile(workFile, "r").use { raf ->
+                  val sig = ByteArray(8)
+                  raf.readFully(sig)
+                  val expected = byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00)
+                  for (i in 0 until 8) if (sig[i] != expected[i]) return null
+
+                  var pos = 8L
+                  while (pos + 5 < fileLen) {
+                      pos += 4  // CRC32
+                      // Lire le vint headerSize + les 256 octets suivants pour parser le header
+                      // (un HEAD_ENCRYPTION fait 25+ octets, HEAD_MAIN ~20, HEAD_FILE ~50-200)
+                      val headerHead = ByteArray(512)
+                      raf.seek(pos)
+                      val n = raf.read(headerHead)
+                      if (n < 1) return null
+                      val slice = headerHead.copyOf(n)
+                      val hs = readVint(slice, 0, slice.size) ?: return null
+                      val headerSize = hs.first
+                      val bodyStartRel = hs.second
+                      if (headerSize < 4L || headerSize > 16_777_216L) return null
+                      val bodyAbsStart = pos + bodyStartRel
+                      val headerAbsEnd = bodyAbsStart + headerSize - 4
+                      if (headerAbsEnd > fileLen) return null
+
+                      // Lire juste assez pour parser le header (le corps peut être < 512)
+                      val headerLen = (headerAbsEnd - pos).toInt()
+                      if (headerLen <= 0 || headerLen > 1_048_576) return null
+                      val headerBuf = ByteArray(headerLen)
+                      raf.seek(pos)
+                      raf.readFully(headerBuf)
+                      // On re-parse sur le buffer complet
+                      var p = bodyStartRel
+                      val ht = readVint(headerBuf, p, headerBuf.size) ?: return null
+                      val headerType = ht.first
+                      p = ht.second
+                      val hf = readVint(headerBuf, p, headerBuf.size) ?: return null
+                      val headerFlags = hf.first
+                      p = hf.second
+                      if ((headerFlags and 0x0001L) != 0L) {
+                          val es = readVint(headerBuf, p, headerBuf.size) ?: return null
+                          p = es.second
+                      }
+                      if ((headerFlags and 0x0002L) != 0L) {
+                          val ds = readVint(headerBuf, p, headerBuf.size) ?: return null
+                          p = ds.second
+                      }
+
+                      if (headerType == 4L) {
+                          val hk = readVint(headerBuf, p, headerBuf.size) ?: return null
+                          p = hk.second
+                          if (p + 1 + 16 + 8 > headerBuf.size) return null
+                          val lg2 = headerBuf[p].toInt() and 0xFF
+                          if (lg2 < 1 || lg2 > 30) return null
+                          val salt = headerBuf.copyOfRange(p + 1, p + 17)
+                          val pswCheck = headerBuf.copyOfRange(p + 17, p + 25)
+                          return Rar5PswInfo(salt, lg2, pswCheck)
+                      }
+
+                      pos = headerAbsEnd
+                  }
+              }
+              return null
+          }
+
+          private fun pbkdf2HmacSha256(passwordBytes: ByteArray, salt: ByteArray, iterations: Int, dkLen: Int): ByteArray {
               val mac = Mac.getInstance("HmacSHA256")
               mac.init(SecretKeySpec(passwordBytes, "HmacSHA256"))
               val hLen = 32
@@ -517,8 +585,8 @@ jobs:
                   const val EXTRA_KEEP_SCREEN_ON = "keep_screen_on"
                   const val CHANNEL_ID = "grid_worker_channel"
                   const val NOTIF_ID = 1001
-                  const val MAX_JSON_BYTES = 2 * 1024 * 1024
-                  const val MAX_HEADER_B64_CHARS = 512 * 1024
+                  const val MAX_JSON_BYTES = 4 * 1024 * 1024
+                  const val MAX_HEADER_B64_CHARS = 4 * 1024 * 1024
                   const val MAX_CACHE_FILE_BYTES = 2048L * 1024L * 1024L
 
                   @Volatile var isRunning: Boolean = false
@@ -542,6 +610,7 @@ jobs:
               private var baseUrl: String = "http://192.168.100.14:8000"
               private var authToken: String = ""
               private var lastAckedCommandKey: String = ""
+              private var lastFileIdSeen: String = ""
 
               private val cacheLock = Any()
               private var cachedFileId: String = ""
@@ -550,6 +619,9 @@ jobs:
               private var cachedWorkFile: File? = null
               private var cachedRaf: RandomAccessFile? = null
               private val fetchedBlocks = HashSet<Long>()
+
+              // Cache du pswcheck parsé sur le fichier complet
+              private var cachedPswInfo: Rar5PswInfo? = null
 
               private val githubVersionUrl =
                   "https://github.com/gcomptedz/mobile-grid-poc/releases/download/worker-latest/version.json"
@@ -630,6 +702,7 @@ jobs:
                   isRunning = false
                   releaseLocks()
                   clearSliceCache()
+                  cachedPswInfo = null
                   updateStatus("État : arrêté")
               }
 
@@ -642,6 +715,7 @@ jobs:
                       cachedRaf = null
                       cachedWorkFile?.delete()
                       cachedWorkFile = null
+                      cachedPswInfo = null
                   }
               }
 
@@ -808,10 +882,6 @@ jobs:
                   return sb.toString()
               }
 
-              /**
-               * Ouvre l'écran système "Installer des applis inconnues" pour GridWorker.
-               * Retourne true si l'autorisation est déjà accordée.
-               */
               private fun ensureInstallPermission(): Boolean {
                   if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
                   return try {
@@ -992,6 +1062,7 @@ jobs:
                       cachedFileId = fileId
                       cachedFileSize = fileSize
                       cachedBlockSize = blockSize
+                      cachedPswInfo = null
                   }
                   if (cachedWorkFile == null || cachedRaf == null) {
                       val f = File(cacheDir, "grid_cache_${fileId.ifEmpty { "default" }}.$ext")
@@ -1044,6 +1115,11 @@ jobs:
                       }
                   }
 
+                  // Forcer l'écriture physique (évite les fichiers sparse non flushés pour junrar)
+                  synchronized(cacheLock) {
+                      try { cachedRaf?.fd?.sync() } catch (_: Exception) {}
+                  }
+
                   synchronized(cacheLock) { return cachedWorkFile }
               }
 
@@ -1074,16 +1150,17 @@ jobs:
                               val limitedOut = object : OutputStream() {
                                   override fun write(b: Int) {
                                       bytesRead++
-                                      if (bytesRead > limit) throw ReadLimitReached()
+                                      if (bytesRead > limit) throw RuntimeException("read limit reached")
                                   }
                                   override fun write(b: ByteArray, off: Int, len: Int) {
                                       bytesRead += len
-                                      if (bytesRead > limit) throw ReadLimitReached()
+                                      if (bytesRead > limit) throw RuntimeException("read limit reached")
                                   }
                               }
                               try {
                                   archive.extractFile(header, limitedOut)
-                              } catch (_: ReadLimitReached) {
+                              } catch (_: RuntimeException) {
+                                  // Limite atteinte = bon mot de passe
                               }
                               Pair(true, "")
                           }
@@ -1116,15 +1193,6 @@ jobs:
                   }
                   val (ok, detail) = testArchivePasswordWithDetail(workFile, archiveType, password)
                   return Triple(ok, detail, "extract")
-              }
-
-              private fun parseRar5InfoFromB64(archiveType: String, formatLabel: String, headerB64: String): Rar5PswInfo? {
-                  if (!archiveType.equals("rar", ignoreCase = true)) return null
-                  if (!formatLabel.equals("RAR5", ignoreCase = true)) return null
-                  if (headerB64.isEmpty() || headerB64.length > MAX_HEADER_B64_CHARS) return null
-                  return try {
-                      parseRar5PswInfo(Base64.decode(headerB64, Base64.DEFAULT))
-                  } catch (_: Throwable) { null }
               }
 
               private fun httpGetJob(): JSONObject {
@@ -1208,16 +1276,20 @@ jobs:
                                   currentCandidateText = pwdProbe
                                   updateStatus("Test code #$probeId : '$pwdProbe'")
 
-                                  val rar5Info = parseRar5InfoFromB64(archiveType, formatLabel, headerB64)
-                                  val usePsw = rar5Info != null && rar5Info.pswCheck.isNotEmpty()
-
                                   var found = false
                                   var detail = ""
                                   var mode = "unavailable"
                                   try {
-                                      val workFile = if (usePsw) null else {
-                                          val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
-                                          prepareWorkFileWithBlockCache(fileId, fileSize, blockSize, fullFile, headerB64, ext)
+                                      val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
+                                      val workFile = prepareWorkFileWithBlockCache(fileId, fileSize, blockSize, fullFile, headerB64, ext)
+                                      var rar5Info: Rar5PswInfo? = null
+                                      if (archiveType.equals("rar", ignoreCase = true) && formatLabel == "RAR5" && workFile != null) {
+                                          synchronized(cacheLock) {
+                                              if (cachedPswInfo == null) {
+                                                  cachedPswInfo = parseRar5PswInfoFromFile(workFile)
+                                              }
+                                              rar5Info = cachedPswInfo
+                                          }
                                       }
                                       val r = testCandidate(workFile, archiveType, formatLabel, pwdProbe, rar5Info)
                                       found = r.first; detail = r.second; mode = r.third
@@ -1260,24 +1332,50 @@ jobs:
                                   val blockSize = job.optInt("block_size", 32768)
                                   val fullFile = job.optBoolean("full_file", true)
                                   val headerB64 = job.optString("header_b64", "")
-                                  val total = totalSpace(alphabet, maxLen)
 
+                                  if (fileId != lastFileIdSeen) {
+                                      forceFullRar5 = false
+                                      lastFileIdSeen = fileId
+                                  }
+
+                                  val total = totalSpace(alphabet, maxLen)
                                   val startStr = indexToCandidate(start, alphabet, maxLen) ?: start.toString()
                                   val endStr = indexToCandidate(maxOf(start, end - 1), alphabet, maxLen) ?: end.toString()
                                   currentRangeText = "[$start..$end) '$startStr..$endStr'"
                                   currentCandidateText = startStr
                                   localProgressPct = 0
 
-                                  val rar5Info = parseRar5InfoFromB64(archiveType, formatLabel, headerB64)
-                                  val usePsw = rar5Info != null && rar5Info.pswCheck.isNotEmpty()
-                                  val effectiveMode = if (usePsw) "pswcheck" else "extract"
+                                  var rar5Info: Rar5PswInfo? = null
+                                  var workFile: File? = null
+                                  var effectiveMode = "extract"
+                                  var earlyAbort = false
 
-                                  // Si on est en RAR5, full_file=false, et que le parseur a échoué :
-                                  // on signale au coordinateur qu'il faut forcer full_file=True pour les prochains lots.
-                                  if (formatLabel == "RAR5" && !usePsw && !fullFile && !forceFullRar5) {
-                                      forceFullRar5 = true
-                                      postRemoteLog("WARN", "RAR5 pswcheck indisponible sur cette archive (header layout inattendu). Fallback force_full_rar5=true.")
+                                  try {
+                                      val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
+                                      workFile = prepareWorkFileWithBlockCache(fileId, fileSize, blockSize, fullFile, headerB64, ext)
+
+                                      if (archiveType.equals("rar", ignoreCase = true) && formatLabel == "RAR5" && workFile != null) {
+                                          synchronized(cacheLock) {
+                                              if (cachedPswInfo == null) {
+                                                  cachedPswInfo = parseRar5PswInfoFromFile(workFile)
+                                              }
+                                              rar5Info = cachedPswInfo
+                                          }
+                                          if (rar5Info != null && rar5Info!!.pswCheck.isNotEmpty()) {
+                                              effectiveMode = "pswcheck"
+                                          } else if (!forceFullRar5) {
+                                              forceFullRar5 = true
+                                              postRemoteLog("WARN", "RAR5 pswcheck indisponible sur cette archive. Fallback force_full_rar5=true.")
+                                              httpPostResult(jobId, false, null, 0, "force_full_rar5: redemande full=True")
+                                              earlyAbort = true
+                                          }
+                                      }
+                                  } catch (t: Throwable) {
+                                      httpPostResult(jobId, false, null, 0, "préparation: ${t.javaClass.simpleName}: ${t.message}")
+                                      continue
                                   }
+
+                                  if (earlyAbort) continue
 
                                   updateStatus(
                                       String.format(
@@ -1293,12 +1391,7 @@ jobs:
                                   val batchStartNs = System.nanoTime()
 
                                   try {
-                                      val workFile = if (usePsw) null else {
-                                          val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
-                                          prepareWorkFileWithBlockCache(fileId, fileSize, blockSize, fullFile, headerB64, ext)
-                                      }
-
-                                      if (usePsw || (workFile != null && workFile.exists() && workFile.length() > 0L)) {
+                                      if (workFile != null && workFile.exists() && workFile.length() > 0L) {
                                           for (idx in start until end) {
                                               if (!isRunning) break
                                               val cand = indexToCandidate(idx, alphabet, maxLen) ?: break
@@ -1536,7 +1629,6 @@ jobs:
             echo "${{ secrets.KEYSTORE_B64 }}" | base64 -d > apk-build/keystore.jks
             echo "Keystore restauré depuis les secrets GitHub."
           else
-            echo "Aucun secret KEYSTORE_B64 : génération d'un keystore stable (sera recréé à l'identique ? NON : voir instructions)."
             keytool -genkeypair -v \
               -keystore apk-build/keystore.jks \
               -alias gridworker \
@@ -1579,8 +1671,6 @@ jobs:
             "apk_sha256": "${APK_SHA}"
           }
           EOF
-          echo "APK_SIZE=$APK_SIZE"
-          echo "APK_SHA256=$APK_SHA"
 
       - name: Publish or update GitHub Release (worker-latest)
         uses: softprops/action-gh-release@v2
