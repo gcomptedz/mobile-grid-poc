@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+env:
+  APP_VERSION_CODE: 6
+  APP_VERSION_NAME: "0.6-poc"
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -122,7 +126,7 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > apk-build/app/build.gradle
+          cat << EOF > apk-build/app/build.gradle
           plugins {
               id 'com.android.application'
               id 'org.jetbrains.kotlin.android'
@@ -136,8 +140,8 @@ jobs:
                   applicationId "com.mobilegrid.worker"
                   minSdk 24
                   targetSdk 34
-                  versionCode 5
-                  versionName "0.5-poc"
+                  versionCode ${APP_VERSION_CODE}
+                  versionName "${APP_VERSION_NAME}"
               }
 
               buildFeatures {
@@ -178,6 +182,9 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
               <application
@@ -195,6 +202,12 @@ jobs:
                           android:name="android.support.FILE_PROVIDER_PATHS"
                           android:resource="@xml/file_paths" />
                   </provider>
+
+                  <service
+                      android:name=".WorkerService"
+                      android:enabled="true"
+                      android:exported="false"
+                      android:foregroundServiceType="dataSync" />
 
                   <activity
                       android:name=".MainActivity"
@@ -265,18 +278,22 @@ jobs:
           </LinearLayout>
           EOF
 
-          cat << 'EOF' > apk-build/app/src/main/java/com/mobilegrid/worker/MainActivity.kt
+          cat << 'EOF' > apk-build/app/src/main/java/com/mobilegrid/worker/WorkerService.kt
           package com.mobilegrid.worker
 
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.content.Context
           import android.content.Intent
           import android.net.Uri
-          import android.os.Bundle
+          import android.net.wifi.WifiManager
+          import android.os.Build
+          import android.os.IBinder
           import android.os.PowerManager
           import android.util.Base64
-          import android.widget.Button
-          import android.widget.EditText
-          import android.widget.TextView
-          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.app.NotificationCompat
           import androidx.core.content.FileProvider
           import com.github.junrar.Archive
           import com.github.junrar.exception.RarException
@@ -296,77 +313,121 @@ jobs:
           import java.util.zip.ZipInputStream
           import kotlin.concurrent.thread
 
-          class MainActivity : AppCompatActivity() {
+          class WorkerService : Service() {
 
-              @Volatile
-              private var running = false
+              companion object {
+                  const val ACTION_START = "com.mobilegrid.worker.START"
+                  const val ACTION_STOP = "com.mobilegrid.worker.STOP"
+                  const val ACTION_CHECK_UPDATE = "com.mobilegrid.worker.CHECK_UPDATE"
+                  const val EXTRA_BASE_URL = "base_url"
+                  const val CHANNEL_ID = "grid_worker_channel"
+                  const val NOTIF_ID = 1001
+
+                  @Volatile
+                  var isRunning: Boolean = false
+
+                  @Volatile
+                  var currentStatus: String = "État : arrêté"
+              }
+
               private var wakeLock: PowerManager.WakeLock? = null
+              private var wifiLock: WifiManager.WifiLock? = null
+              private var baseUrl: String = "http://192.168.100.14:8000"
 
-              // Remplace OWNER/REPO par ton dépôt GitHub réel
               private val githubVersionUrl =
                   "https://github.com/gcomptedz/mobile-grid-poc/releases/download/worker-latest/version.json"
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  setContentView(R.layout.activity_main)
 
-                  val tvVersion = findViewById<TextView>(R.id.tvVersion)
-                  val etUrl = findViewById<EditText>(R.id.etServerUrl)
-                  val btnToggle = findViewById<Button>(R.id.btnToggle)
-                  val btnCheckUpdate = findViewById<Button>(R.id.btnCheckUpdate)
-                  val tvStatus = findViewById<TextView>(R.id.tvStatus)
+              override fun onBind(intent: Intent?): IBinder? = null
 
-                  tvVersion.text = "Version installée : v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})"
+              override fun onCreate() {
+                  super.onCreate()
+                  createNotificationChannel()
+              }
 
-                  fun startWorker() {
-                      val baseUrl = etUrl.text.toString().trim().trimEnd('/')
-                      if (baseUrl.isEmpty()) {
-                          tvStatus.text = "État : URL invalide"
-                          return
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  val urlExtra = intent?.getStringExtra(EXTRA_BASE_URL)
+                  if (!urlExtra.isNullOrBlank()) {
+                      baseUrl = urlExtra.trim().trimEnd('/')
+                  }
+
+                  when (intent?.action) {
+                      ACTION_STOP -> {
+                          stopWorker()
+                          stopSelf()
                       }
-                      running = true
-                      btnToggle.text = "Arrêter"
-                      acquireWakeLock()
-                      startLoop(baseUrl, tvStatus, btnToggle)
-                  }
-
-                  fun stopWorker() {
-                      running = false
-                      btnToggle.text = "Démarrer le worker"
-                      releaseWakeLock()
-                      tvStatus.text = "État : arrêté"
-                  }
-
-                  btnToggle.setOnClickListener {
-                      if (!running) startWorker() else stopWorker()
-                  }
-
-                  btnCheckUpdate.setOnClickListener {
-                      tvStatus.text = "Vérification MAJ GitHub (.zip)..."
-                      thread(start = true) {
-                          val wasRunning = running
-                          running = false
-                          val updated = checkAndInstallZipUpdate(tvStatus, verbose = true)
-                          if (!updated && wasRunning) {
-                              running = true
+                      ACTION_CHECK_UPDATE -> {
+                          startForeground(NOTIF_ID, buildNotification("Vérification MAJ GitHub..."))
+                          thread(start = true) {
+                              checkAndInstallZipUpdate(verbose = true)
+                          }
+                      }
+                      else -> {
+                          if (!isRunning) {
+                              isRunning = true
+                              acquireLocks()
+                              startForeground(NOTIF_ID, buildNotification("Connexion au serveur..."))
+                              startWorkerLoop()
                           }
                       }
                   }
-
-                  startWorker()
+                  return START_STICKY
               }
 
-              private fun acquireWakeLock() {
-                  val pm = getSystemService(POWER_SERVICE) as PowerManager
-                  wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GridWorker::CpuLock").apply {
-                      acquire(60 * 60 * 1000L)
+              override fun onDestroy() {
+                  stopWorker()
+                  super.onDestroy()
+              }
+
+              private fun stopWorker() {
+                  isRunning = false
+                  releaseLocks()
+                  updateStatus("État : arrêté")
+              }
+
+              private fun updateStatus(text: String) {
+                  currentStatus = text
+                  val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                  nm.notify(NOTIF_ID, buildNotification(text))
+              }
+
+              private fun createNotificationChannel() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      val channel = NotificationChannel(
+                          CHANNEL_ID,
+                          "Mobile Grid Worker",
+                          NotificationManager.IMPORTANCE_LOW
+                      )
+                      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                      nm.createNotificationChannel(channel)
                   }
               }
 
-              private fun releaseWakeLock() {
-                  wakeLock?.let {
-                      if (it.isHeld) it.release()
+              private fun buildNotification(text: String): Notification {
+                  return NotificationCompat.Builder(this, CHANNEL_ID)
+                      .setContentTitle("GridWorker v${BuildConfig.VERSION_NAME}")
+                      .setContentText(text)
+                      .setSmallIcon(R.mipmap.ic_launcher)
+                      .setOngoing(true)
+                      .build()
+              }
+
+              private fun acquireLocks() {
+                  val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                  wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GridWorker::CpuWakeLock").apply {
+                      acquire(12 * 60 * 60 * 1000L)
                   }
+                  val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                  @Suppress("DEPRECATION")
+                  wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "GridWorker::WifiLock").apply {
+                      acquire()
+                  }
+              }
+
+              private fun releaseLocks() {
+                  wakeLock?.let { if (it.isHeld) it.release() }
                   wakeLock = null
+                  wifiLock?.let { if (it.isHeld) it.release() }
+                  wifiLock = null
               }
 
               private fun totalSpace(alphabet: String, maxLen: Int): Long {
@@ -405,17 +466,8 @@ jobs:
                   return false
               }
 
-              private fun checkAndInstallZipUpdate(tvStatus: TextView, verbose: Boolean = false): Boolean {
+              private fun checkAndInstallZipUpdate(verbose: Boolean): Boolean {
                   return try {
-                      if (githubVersionUrl.contains("OWNER/REPO")) {
-                          if (verbose) {
-                              runOnUiThread {
-                                  tvStatus.text = "Configure OWNER/REPO dans MainActivity.kt"
-                              }
-                          }
-                          return false
-                      }
-
                       val conn = (URL(githubVersionUrl).openConnection() as HttpURLConnection).apply {
                           requestMethod = "GET"
                           connectTimeout = 6000
@@ -431,9 +483,7 @@ jobs:
                       val zipUrl = json.optString("zip_url", "")
 
                       if (remoteCode > BuildConfig.VERSION_CODE && zipUrl.isNotEmpty()) {
-                          runOnUiThread {
-                              tvStatus.text = "MAJ v$remoteName (#$remoteCode) : téléchargement .zip..."
-                          }
+                          updateStatus("MAJ v$remoteName (#$remoteCode) : téléchargement .zip...")
                           val zipFile = File(cacheDir, "update.zip")
                           val dlConn = (URL(zipUrl).openConnection() as HttpURLConnection).apply {
                               instanceFollowRedirects = true
@@ -448,20 +498,16 @@ jobs:
                           }
                           dlConn.disconnect()
 
-                          runOnUiThread {
-                              tvStatus.text = "Décompression du .zip et extraction APK..."
-                          }
+                          updateStatus("Décompression du .zip...")
                           val extractedApk = File(cacheDir, "extracted_update.apk")
-                          val extractedOk = try {
+                          val ok = try {
                               unzipApk(zipFile, extractedApk)
                           } finally {
                               zipFile.delete()
                           }
 
-                          if (!extractedOk) {
-                              runOnUiThread {
-                                  tvStatus.text = "Erreur : aucun .apk trouvé dans le .zip"
-                              }
+                          if (!ok) {
+                              updateStatus("Erreur : aucun .apk dans le .zip")
                               return false
                           }
 
@@ -470,29 +516,23 @@ jobs:
                               "${BuildConfig.APPLICATION_ID}.fileprovider",
                               extractedApk
                           )
-                          val intent = Intent(Intent.ACTION_VIEW).apply {
+                          val installIntent = Intent(Intent.ACTION_VIEW).apply {
                               setDataAndType(uri, "application/vnd.android.package-archive")
                               addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                               addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                           }
-                          runOnUiThread {
-                              tvStatus.text = "Lancement installation MAJ #$remoteCode..."
-                              startActivity(intent)
-                          }
+                          updateStatus("Installation MAJ #$remoteCode...")
+                          startActivity(installIntent)
                           true
                       } else {
                           if (verbose) {
-                              runOnUiThread {
-                                  tvStatus.text = "Aucune MAJ en ligne (distant=#$remoteCode)"
-                              }
+                              updateStatus("À jour (local=#${BuildConfig.VERSION_CODE}, GitHub=#$remoteCode)")
                           }
                           false
                       }
                   } catch (e: Exception) {
                       if (verbose) {
-                          runOnUiThread {
-                              tvStatus.text = "Erreur MAJ GitHub : ${e.message}"
-                          }
+                          updateStatus("Erreur MAJ : ${e.message}")
                       }
                       false
                   }
@@ -563,22 +603,23 @@ jobs:
                   }
               }
 
-              private fun httpGetJob(baseUrl: String): JSONObject {
+              private fun httpGetJob(): JSONObject {
                   val conn = (URL("$baseUrl/job").openConnection() as HttpURLConnection).apply {
                       requestMethod = "GET"
                       connectTimeout = 5000
                       readTimeout = 5000
-                      setRequestProperty("X-Worker-Id", android.os.Build.MODEL)
+                      setRequestProperty("X-Worker-Id", Build.MODEL)
+                      setRequestProperty("X-Worker-Version", "v${BuildConfig.VERSION_NAME}#${BuildConfig.VERSION_CODE}")
                   }
                   val response = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                   conn.disconnect()
                   return JSONObject(response)
               }
 
-              private fun httpPostResult(baseUrl: String, jobId: Int, found: Boolean, password: String?, tested: Long) {
+              private fun httpPostResult(jobId: Int, found: Boolean, password: String?, tested: Long) {
                   val payload = JSONObject().apply {
                       put("job_id", jobId)
-                      put("worker_id", android.os.Build.MODEL)
+                      put("worker_id", Build.MODEL)
                       put("found", found)
                       put("password", password ?: JSONObject.NULL)
                       put("tested", tested)
@@ -596,41 +637,50 @@ jobs:
                   conn.disconnect()
               }
 
-              private fun startLoop(baseUrl: String, tvStatus: TextView, btnToggle: Button) {
+              private fun startWorkerLoop() {
                   thread(start = true) {
-                      if (checkAndInstallZipUpdate(tvStatus, verbose = false)) {
-                          running = false
-                          runOnUiThread {
-                              btnToggle.text = "Démarrer le worker"
-                          }
-                          releaseWakeLock()
+                      if (checkAndInstallZipUpdate(verbose = false)) {
+                          stopWorker()
+                          stopSelf()
                           return@thread
                       }
 
                       var batchesDone = 0
-                      while (running) {
+                      while (isRunning) {
                           try {
-                              val job = httpGetJob(baseUrl)
+                              val job = httpGetJob()
                               val status = job.optString("status", "")
-                              if (status == "paused" || status == "wait_running") {
-                                  runOnUiThread {
-                                      tvStatus.text = if (status == "paused") {
-                                          "État : en attente du serveur..."
-                                      } else {
-                                          "État : attente fin lots actifs..."
-                                      }
+                              val command = job.optString("command", "run")
+
+                              if (command == "check_update") {
+                                  if (checkAndInstallZipUpdate(verbose = true)) {
+                                      stopWorker()
+                                      stopSelf()
+                                      return@thread
                                   }
+                                  Thread.sleep(3000)
+                                  continue
+                              }
+
+                              if (status == "paused" || status == "wait_running") {
+                                  updateStatus(
+                                      if (status == "paused") "Télécommande : PAUSE (attente serveur)"
+                                      else "Attente fin des lots actifs..."
+                                  )
                                   Thread.sleep(1500)
                                   continue
                               }
+
                               if (status == "stop" || status == "empty") {
-                                  runOnUiThread {
-                                      running = false
-                                      btnToggle.text = "Démarrer le worker"
-                                      tvStatus.text = "État : terminé ($status)"
-                                  }
-                                  break
+                                  val pwd = job.optString("found_password", "")
+                                  updateStatus(
+                                      if (pwd.isNotEmpty() && pwd != "null") "Terminé — PASS TROUVÉ : $pwd"
+                                      else "Terminé ($status)"
+                                  )
+                                  Thread.sleep(2500)
+                                  continue
                               }
+
                               if (status == "ok") {
                                   val jobId = job.getInt("job_id")
                                   val start = job.getLong("start")
@@ -638,33 +688,30 @@ jobs:
                                   val archiveType = job.optString("archive_type", "rar")
                                   val alphabet = job.optString("alphabet", "0123456789")
                                   val maxLen = job.optInt("max_len", 4)
-                                  val fullFile = job.optBoolean("full_file", false)
                                   val headerB64 = job.optString("header_b64", "")
                                   val total = totalSpace(alphabet, maxLen)
                                   val pct = if (total > 0L) (end.toDouble() / total.toDouble()) * 100.0 else 0.0
-                                  val modeTag = if (fullFile) "COMPLET" else "EXTRAIT"
 
                                   var foundPwd: String? = null
                                   var tested = 0L
                                   var chunkFile: File? = null
 
-                                  runOnUiThread {
-                                      tvStatus.text = String.format(
+                                  updateStatus(
+                                      String.format(
                                           java.util.Locale.US,
-                                          "Lot #%d (%.1f%%) [%s/%s]...",
+                                          "Lot #%d (%.1f%%) [%d candidats]...",
                                           jobId,
                                           pct,
-                                          archiveType.uppercase(),
-                                          modeTag
+                                          end - start
                                       )
-                                  }
+                                  )
 
                                   try {
                                       if (headerB64.isNotEmpty()) {
                                           val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
                                           chunkFile = writeHeaderSlice(jobId, headerB64, ext)
                                           for (idx in start until end) {
-                                              if (!running) break
+                                              if (!isRunning) break
                                               val cand = indexToCandidate(idx, alphabet, maxLen) ?: break
                                               tested++
                                               if (testArchivePassword(chunkFile, archiveType, cand)) {
@@ -677,27 +724,119 @@ jobs:
                                       chunkFile?.delete()
                                   }
 
-                                  httpPostResult(baseUrl, jobId, foundPwd != null, foundPwd, tested)
+                                  httpPostResult(jobId, foundPwd != null, foundPwd, tested)
                                   batchesDone++
-                                  runOnUiThread {
-                                      tvStatus.text = String.format(
+                                  updateStatus(
+                                      String.format(
                                           java.util.Locale.US,
                                           "Lots : %d | %.1f%% | Dernier : #%d",
                                           batchesDone,
                                           pct,
                                           jobId
                                       ) + (foundPwd?.let { " | TROUVÉ : $it" } ?: "")
-                                  }
+                                  )
                               }
                           } catch (e: Exception) {
-                              runOnUiThread {
-                                  tvStatus.text = "Erreur : ${e.message} (nouvel essai...)"
-                              }
+                              updateStatus("Erreur réseau : ${e.message} (nouvel essai...)")
                               Thread.sleep(2000)
                           }
                       }
-                      releaseWakeLock()
                   }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > apk-build/app/src/main/java/com/mobilegrid/worker/MainActivity.kt
+          package com.mobilegrid.worker
+
+          import android.Manifest
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.TextView
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.app.ActivityCompat
+          import androidx.core.content.ContextCompat
+
+          class MainActivity : AppCompatActivity() {
+
+              private val uiHandler = Handler(Looper.getMainLooper())
+              private lateinit var tvStatus: TextView
+              private lateinit var btnToggle: Button
+
+              private val statusRefresher = object : Runnable {
+                  override fun run() {
+                      tvStatus.text = WorkerService.currentStatus
+                      btnToggle.text = if (WorkerService.isRunning) "Arrêter" else "Démarrer le worker"
+                      uiHandler.postDelayed(this, 600)
+                  }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                          != PackageManager.PERMISSION_GRANTED
+                      ) {
+                          ActivityCompat.requestPermissions(
+                              this,
+                              arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                              101
+                          )
+                      }
+                  }
+
+                  val tvVersion = findViewById<TextView>(R.id.tvVersion)
+                  val etUrl = findViewById<EditText>(R.id.etServerUrl)
+                  btnToggle = findViewById(R.id.btnToggle)
+                  val btnCheckUpdate = findViewById<Button>(R.id.btnCheckUpdate)
+                  tvStatus = findViewById(R.id.tvStatus)
+
+                  tvVersion.text = "Version installée : v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})"
+
+                  fun startServiceWorker() {
+                      val baseUrl = etUrl.text.toString().trim().trimEnd('/')
+                      val intent = Intent(this, WorkerService::class.java).apply {
+                          action = WorkerService.ACTION_START
+                          putExtra(WorkerService.EXTRA_BASE_URL, baseUrl)
+                      }
+                      ContextCompat.startForegroundService(this, intent)
+                  }
+
+                  fun stopServiceWorker() {
+                      val intent = Intent(this, WorkerService::class.java).apply {
+                          action = WorkerService.ACTION_STOP
+                      }
+                      startService(intent)
+                  }
+
+                  btnToggle.setOnClickListener {
+                      if (!WorkerService.isRunning) startServiceWorker() else stopServiceWorker()
+                  }
+
+                  btnCheckUpdate.setOnClickListener {
+                      val baseUrl = etUrl.text.toString().trim().trimEnd('/')
+                      val intent = Intent(this, WorkerService::class.java).apply {
+                          action = WorkerService.ACTION_CHECK_UPDATE
+                          putExtra(WorkerService.EXTRA_BASE_URL, baseUrl)
+                      }
+                      ContextCompat.startForegroundService(this, intent)
+                  }
+
+                  startServiceWorker()
+                  uiHandler.post(statusRefresher)
+              }
+
+              override fun onDestroy() {
+                  uiHandler.removeCallbacks(statusRefresher)
+                  super.onDestroy()
               }
           }
           EOF
@@ -716,8 +855,8 @@ jobs:
           zip -j release-assets/grid-worker-update.zip apk-build/app/build/outputs/apk/debug/app-debug.apk
           cat << EOF > release-assets/version.json
           {
-            "version_code": 5,
-            "version_name": "0.5-poc",
+            "version_code": ${APP_VERSION_CODE},
+            "version_name": "${APP_VERSION_NAME}",
             "zip_url": "https://github.com/${{ github.repository }}/releases/download/worker-latest/grid-worker-update.zip"
           }
           EOF
