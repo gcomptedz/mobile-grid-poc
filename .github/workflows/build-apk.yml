@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 env:
-  APP_VERSION_CODE: 7
-  APP_VERSION_NAME: "0.7-poc"
+  APP_VERSION_CODE: 8
+  APP_VERSION_NAME: "0.8-poc"
 
 jobs:
   build:
@@ -233,7 +233,7 @@ jobs:
                   android:id="@+id/tvVersion"
                   android:layout_width="match_parent"
                   android:layout_height="wrap_content"
-                  android:layout_marginBottom="8dp"
+                  android:layout_marginBottom="6dp"
                   android:text="Version : chargement..."
                   android:textStyle="bold"
                   android:textSize="14sp" />
@@ -249,7 +249,7 @@ jobs:
               <LinearLayout
                   android:layout_width="match_parent"
                   android:layout_height="wrap_content"
-                  android:layout_marginTop="12dp"
+                  android:layout_marginTop="10dp"
                   android:orientation="horizontal">
 
                   <Button
@@ -269,12 +269,54 @@ jobs:
               </LinearLayout>
 
               <TextView
+                  android:id="@+id/tvLocalLabel"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="14dp"
+                  android:text="Progression locale du lot : 0%"
+                  android:textStyle="bold" />
+
+              <ProgressBar
+                  android:id="@+id/pbLocal"
+                  style="?android:attr/progressBarStyleHorizontal"
+                  android:layout_width="match_parent"
+                  android:layout_height="18dp"
+                  android:layout_marginTop="4dp"
+                  android:max="100"
+                  android:progress="0" />
+
+              <TextView
+                  android:id="@+id/tvGlobalLabel"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="10dp"
+                  android:text="Progression globale : 0.0%"
+                  android:textStyle="bold" />
+
+              <ProgressBar
+                  android:id="@+id/pbGlobal"
+                  style="?android:attr/progressBarStyleHorizontal"
+                  android:layout_width="match_parent"
+                  android:layout_height="18dp"
+                  android:layout_marginTop="4dp"
+                  android:max="1000"
+                  android:progress="0" />
+
+              <TextView
+                  android:id="@+id/tvTelemetry"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="10dp"
+                  android:text="Vitesse : 0 e/s | Bat : --% | Temp : --°C"
+                  android:textSize="13sp" />
+
+              <TextView
                   android:id="@+id/tvStatus"
                   android:layout_width="match_parent"
                   android:layout_height="wrap_content"
-                  android:layout_marginTop="16dp"
+                  android:layout_marginTop="12dp"
                   android:text="État : démarrage..."
-                  android:textSize="16sp" />
+                  android:textSize="15sp" />
           </LinearLayout>
           EOF
 
@@ -287,8 +329,10 @@ jobs:
           import android.app.Service
           import android.content.Context
           import android.content.Intent
+          import android.content.IntentFilter
           import android.net.Uri
           import android.net.wifi.WifiManager
+          import android.os.BatteryManager
           import android.os.Build
           import android.os.IBinder
           import android.os.PowerManager
@@ -328,6 +372,33 @@ jobs:
 
                   @Volatile
                   var currentStatus: String = "État : arrêté"
+
+                  @Volatile
+                  var localProgressPct: Int = 0
+
+                  @Volatile
+                  var globalProgressPermille: Int = 0
+
+                  @Volatile
+                  var speedWps: Double = 0.0
+
+                  @Volatile
+                  var currentRangeText: String = "-"
+
+                  @Volatile
+                  var currentCandidateText: String = "-"
+
+                  @Volatile
+                  var batteryPct: Int = -1
+
+                  @Volatile
+                  var tempCelsius: Float = -1f
+
+                  @Volatile
+                  var isCharging: Boolean = false
+
+                  @Volatile
+                  var netErrorsCount: Int = 0
               }
 
               private var wakeLock: PowerManager.WakeLock? = null
@@ -343,6 +414,7 @@ jobs:
               override fun onCreate() {
                   super.onCreate()
                   createNotificationChannel()
+                  refreshBatteryTelemetry()
               }
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -369,7 +441,8 @@ jobs:
                               isRunning = true
                               acquireLocks()
                               startForeground(NOTIF_ID, buildNotification("Connexion au serveur..."))
-                              postRemoteLog("INFO", "Service démarré sur ${Build.MODEL} (v${BuildConfig.VERSION_NAME}#${BuildConfig.VERSION_CODE})")
+                              refreshBatteryTelemetry()
+                              postRemoteLog("INFO", "Service démarré sur ${Build.MODEL} (v${BuildConfig.VERSION_NAME}#${BuildConfig.VERSION_CODE}) Bat=${batteryPct}% Temp=${tempCelsius}°C")
                               startWorkerLoop()
                           }
                       }
@@ -386,6 +459,38 @@ jobs:
                   isRunning = false
                   releaseLocks()
                   updateStatus("État : arrêté")
+              }
+
+              private fun refreshBatteryTelemetry() {
+                  try {
+                      val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                      if (intent != null) {
+                          val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                          val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                          batteryPct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
+
+                          val rawTemp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -999)
+                          tempCelsius = if (rawTemp != -999) rawTemp / 10.0f else -1f
+
+                          val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                          isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                              status == BatteryManager.BATTERY_STATUS_FULL
+                      }
+                  } catch (_: Exception) {
+                  }
+              }
+
+              private fun buildTelemetryJson(): JSONObject {
+                  refreshBatteryTelemetry()
+                  return JSONObject().apply {
+                      put("battery_pct", batteryPct)
+                      put("temp_c", if (tempCelsius >= 0f) tempCelsius.toDouble() else JSONObject.NULL)
+                      put("charging", isCharging)
+                      put("net_errors", netErrorsCount)
+                      put("current_code", currentCandidateText)
+                      put("current_range", currentRangeText)
+                      put("local_pct", localProgressPct.toDouble())
+                  }
               }
 
               private fun updateStatus(text: String) {
@@ -408,7 +513,7 @@ jobs:
 
               private fun buildNotification(text: String): Notification {
                   return NotificationCompat.Builder(this, CHANNEL_ID)
-                      .setContentTitle("GridWorker v${BuildConfig.VERSION_NAME}")
+                      .setContentTitle("GridWorker v${BuildConfig.VERSION_NAME} (${batteryPct}% ${if (tempCelsius >= 0f) "${tempCelsius}°C" else ""})")
                       .setContentText(text)
                       .setSmallIcon(R.mipmap.ic_launcher)
                       .setOngoing(true)
@@ -457,6 +562,7 @@ jobs:
                       put("worker_id", Build.MODEL)
                       put("level", level)
                       put("message", message)
+                      put("telemetry", buildTelemetryJson())
                   }
                   thread(start = true) { postJson("/log", obj) }
               }
@@ -468,6 +574,7 @@ jobs:
                       put("command_seq", seq)
                       put("ok", ok)
                       put("detail", detail)
+                      put("telemetry", buildTelemetryJson())
                   }
                   thread(start = true) { postJson("/command_status", obj) }
               }
@@ -683,6 +790,7 @@ jobs:
                       put("password", password ?: JSONObject.NULL)
                       put("tested", tested)
                       put("error", errorDetail)
+                      put("telemetry", buildTelemetryJson())
                   }.toString()
 
                   val conn = (URL("$baseUrl/result").openConnection() as HttpURLConnection).apply {
@@ -729,6 +837,7 @@ jobs:
                               }
 
                               if (status == "paused" || status == "wait_running") {
+                                  localProgressPct = 0
                                   updateStatus(
                                       if (status == "paused") "Télécommande : PAUSE (attente serveur)"
                                       else "Attente fin des lots actifs..."
@@ -751,25 +860,32 @@ jobs:
                                   val jobId = job.getInt("job_id")
                                   val start = job.getLong("start")
                                   val end = job.getLong("end")
+                                  val span = maxOf(1L, end - start)
                                   val archiveType = job.optString("archive_type", "rar")
                                   val alphabet = job.optString("alphabet", "0123456789")
                                   val maxLen = job.optInt("max_len", 4)
                                   val headerB64 = job.optString("header_b64", "")
                                   val total = totalSpace(alphabet, maxLen)
-                                  val pct = if (total > 0L) (end.toDouble() / total.toDouble()) * 100.0 else 0.0
+
+                                  val startStr = indexToCandidate(start, alphabet, maxLen) ?: start.toString()
+                                  val endStr = indexToCandidate(maxOf(start, end - 1), alphabet, maxLen) ?: end.toString()
+                                  currentRangeText = "[$start..$end) '$startStr..$endStr'"
+                                  currentCandidateText = startStr
+                                  localProgressPct = 0
 
                                   var foundPwd: String? = null
                                   var tested = 0L
                                   var errDetail = ""
                                   var chunkFile: File? = null
+                                  val batchStartNs = System.nanoTime()
 
                                   updateStatus(
                                       String.format(
                                           java.util.Locale.US,
-                                          "Lot #%d (%.1f%%) [%d candidats]...",
+                                          "Lot #%d %s | test:'%s'",
                                           jobId,
-                                          pct,
-                                          end - start
+                                          currentRangeText,
+                                          currentCandidateText
                                       )
                                   )
 
@@ -780,7 +896,27 @@ jobs:
                                           for (idx in start until end) {
                                               if (!isRunning) break
                                               val cand = indexToCandidate(idx, alphabet, maxLen) ?: break
+                                              currentCandidateText = cand
                                               tested++
+
+                                              val locPct = ((tested.toDouble() / span.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                                              if (locPct != localProgressPct || tested == 1L) {
+                                                  localProgressPct = locPct
+                                                  val gPermille = if (total > 0L) {
+                                                      (((idx + 1).toDouble() / total.toDouble()) * 1000.0).toInt().coerceIn(0, 1000)
+                                                  } else 0
+                                                  globalProgressPermille = gPermille
+                                                  updateStatus(
+                                                      String.format(
+                                                          java.util.Locale.US,
+                                                          "Lot #%d (%d%%) '%s'",
+                                                          jobId,
+                                                          locPct,
+                                                          cand
+                                                      )
+                                                  )
+                                              }
+
                                               if (testArchivePassword(chunkFile, archiveType, cand)) {
                                                   foundPwd = cand
                                                   break
@@ -795,21 +931,31 @@ jobs:
                                       chunkFile?.delete()
                                   }
 
+                                  val elapsedSec = ((System.nanoTime() - batchStartNs) / 1_000_000_000.0).coerceAtLeast(0.01)
+                                  speedWps = tested / elapsedSec
+                                  localProgressPct = 100
+                                  val endGlobPermille = if (total > 0L) {
+                                      ((end.toDouble() / total.toDouble()) * 1000.0).toInt().coerceIn(0, 1000)
+                                  } else 0
+                                  globalProgressPermille = endGlobPermille
+
                                   httpPostResult(jobId, foundPwd != null, foundPwd, tested, errDetail)
                                   batchesDone++
                                   updateStatus(
                                       String.format(
                                           java.util.Locale.US,
-                                          "Lots : %d | %.1f%% | Dernier : #%d",
+                                          "Lots:%d | Glob:%.1f%% | %.0f e/s | '%s'",
                                           batchesDone,
-                                          pct,
-                                          jobId
-                                      ) + (foundPwd?.let { " | TROUVÉ : $it" } ?: "")
+                                          endGlobPermille / 10.0,
+                                          speedWps,
+                                          currentCandidateText
+                                      ) + (foundPwd?.let { " | TROUVÉ:$it" } ?: "")
                                   )
                               }
                           } catch (e: Exception) {
+                              netErrorsCount++
                               val errStr = "${e.javaClass.simpleName}: ${e.message}"
-                              updateStatus("Erreur réseau : $errStr (nouvel essai...)")
+                              updateStatus("Erreur réseau (#$netErrorsCount) : $errStr")
                               postRemoteLog("ERROR", "Boucle worker: $errStr")
                               Thread.sleep(2000)
                           }
@@ -831,22 +977,57 @@ jobs:
           import android.os.Looper
           import android.widget.Button
           import android.widget.EditText
+          import android.widget.ProgressBar
           import android.widget.TextView
           import androidx.appcompat.app.AppCompatActivity
           import androidx.core.app.ActivityCompat
           import androidx.core.content.ContextCompat
+          import java.util.Locale
 
           class MainActivity : AppCompatActivity() {
 
               private val uiHandler = Handler(Looper.getMainLooper())
               private lateinit var tvStatus: TextView
+              private lateinit var tvLocalLabel: TextView
+              private lateinit var tvGlobalLabel: TextView
+              private lateinit var tvTelemetry: TextView
+              private lateinit var pbLocal: ProgressBar
+              private lateinit var pbGlobal: ProgressBar
               private lateinit var btnToggle: Button
 
               private val statusRefresher = object : Runnable {
                   override fun run() {
                       tvStatus.text = WorkerService.currentStatus
                       btnToggle.text = if (WorkerService.isRunning) "Arrêter" else "Démarrer le worker"
-                      uiHandler.postDelayed(this, 600)
+
+                      val loc = WorkerService.localProgressPct
+                      pbLocal.progress = loc
+                      tvLocalLabel.text = "Progression locale du lot : $loc% | ${WorkerService.currentRangeText}"
+
+                      val gPermille = WorkerService.globalProgressPermille
+                      pbGlobal.progress = gPermille
+                      tvGlobalLabel.text = String.format(
+                          Locale.US,
+                          "Progression globale : %.1f%% | Code : '%s'",
+                          gPermille / 10.0,
+                          WorkerService.currentCandidateText
+                      )
+
+                      val tempStr = if (WorkerService.tempCelsius >= 0f)
+                          String.format(Locale.US, "%.1f°C", WorkerService.tempCelsius) else "--°C"
+                      val batStr = if (WorkerService.batteryPct >= 0)
+                          "${WorkerService.batteryPct}%${if (WorkerService.isCharging) "⚡" else ""}" else "--%"
+
+                      tvTelemetry.text = String.format(
+                          Locale.US,
+                          "Vitesse : %.0f e/s | Bat : %s | Temp : %s | ErrRes : %d",
+                          WorkerService.speedWps,
+                          batStr,
+                          tempStr,
+                          WorkerService.netErrorsCount
+                      )
+
+                      uiHandler.postDelayed(this, 500)
                   }
               }
 
@@ -870,6 +1051,11 @@ jobs:
                   val etUrl = findViewById<EditText>(R.id.etServerUrl)
                   btnToggle = findViewById(R.id.btnToggle)
                   val btnCheckUpdate = findViewById<Button>(R.id.btnCheckUpdate)
+                  tvLocalLabel = findViewById(R.id.tvLocalLabel)
+                  tvGlobalLabel = findViewById(R.id.tvGlobalLabel)
+                  tvTelemetry = findViewById(R.id.tvTelemetry)
+                  pbLocal = findViewById(R.id.pbLocal)
+                  pbGlobal = findViewById(R.id.pbGlobal)
                   tvStatus = findViewById(R.id.tvStatus)
 
                   tvVersion.text = "Version installée : v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})"
