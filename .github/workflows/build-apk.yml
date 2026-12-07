@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 env:
-  APP_VERSION_CODE: 10
-  APP_VERSION_NAME: "0.10-poc"
+  APP_VERSION_CODE: 11
+  APP_VERSION_NAME: "0.11-poc"
 
 jobs:
   build:
@@ -348,9 +348,8 @@ jobs:
           import androidx.core.app.NotificationCompat
           import androidx.core.content.FileProvider
           import com.github.junrar.Archive
-          import com.github.junrar.exception.RarException
+          import com.github.junrar.ArchiveOptions
           import net.lingala.zip4j.ZipFile
-          import net.lingala.zip4j.exception.ZipException
           import org.json.JSONObject
           import java.io.BufferedInputStream
           import java.io.BufferedReader
@@ -620,6 +619,31 @@ jobs:
                   thread(start = true) { postJson("/command_status", obj) }
               }
 
+              private fun httpPostProbeResult(probeId: Int, password: String, found: Boolean, detail: String) {
+                  val payload = JSONObject().apply {
+                      put("probe_id", probeId)
+                      put("worker_id", Build.MODEL)
+                      put("password", password)
+                      put("found", found)
+                      put("detail", detail)
+                      put("telemetry", buildTelemetryJson())
+                  }.toString()
+
+                  try {
+                      val conn = (URL("$baseUrl/probe_result").openConnection() as HttpURLConnection).apply {
+                          requestMethod = "POST"
+                          connectTimeout = 5000
+                          readTimeout = 5000
+                          doOutput = true
+                          setRequestProperty("Content-Type", "application/json")
+                      }
+                      OutputStreamWriter(conn.outputStream).use { it.write(payload) }
+                      conn.inputStream.use { it.readBytes() }
+                      conn.disconnect()
+                  } catch (_: Exception) {
+                  }
+              }
+
               private fun totalSpace(alphabet: String, maxLen: Int): Long {
                   if (alphabet.isEmpty() || maxLen < 1) return 0L
                   val base = alphabet.length.toLong()
@@ -879,49 +903,47 @@ jobs:
                       }
                   }
 
-                  val perJobCopy = File(cacheDir, "chunk_${jobId}_${fetchedBlocks.size}.$ext")
-                  FileInputStream(workFile).use { inp ->
-                      FileOutputStream(perJobCopy).use { out ->
-                          inp.copyTo(out)
-                      }
-                  }
-                  return perJobCopy
+                  return workFile
               }
 
-              private fun testArchivePassword(chunkFile: File, archiveType: String, password: String): Boolean {
+              private fun testArchivePasswordWithDetail(
+                  workFile: File,
+                  archiveType: String,
+                  password: String
+              ): Pair<Boolean, String> {
                   return try {
                       if (archiveType.equals("zip", ignoreCase = true)) {
-                          val zipFile = ZipFile(chunkFile)
-                          if (!zipFile.isEncrypted) return false
+                          val zipFile = ZipFile(workFile)
+                          if (!zipFile.isEncrypted) return Pair(false, "ZIP non chiffré")
                           val targetHeader = zipFile.fileHeaders.firstOrNull { !it.isDirectory }
                               ?: zipFile.fileHeaders.firstOrNull()
-                              ?: return false
+                              ?: return Pair(false, "ZIP sans entrée")
                           zipFile.setPassword(password.toCharArray())
                           zipFile.getInputStream(targetHeader).use { input ->
                               val buf = ByteArray(4096)
                               while (input.read(buf) != -1) {
                               }
                           }
-                          true
+                          Pair(true, "")
                       } else {
-                          Archive(chunkFile, password).use { archive ->
-                              if (!archive.isEncrypted) return false
-                              val header = archive.fileHeaders.firstOrNull { !it.isDirectory }
-                                  ?: archive.fileHeaders.firstOrNull()
-                                  ?: return false
+                          val opts = ArchiveOptions.builder()
+                              .maxDictionarySize(256L * 1024L * 1024L)
+                              .build()
+                          Archive(workFile, password, opts).use { archive ->
+                              val headers = archive.fileHeaders
+                              if (headers.isEmpty()) {
+                                  return Pair(false, "RAR sans fileHeaders (extrait insuffisant ou non parsé)")
+                              }
+                              val header = headers.firstOrNull { !it.isDirectory } ?: headers.first()
                               val dummyOut = object : OutputStream() {
                                   override fun write(b: Int) {}
                               }
                               archive.extractFile(header, dummyOut)
-                              true
+                              Pair(true, "")
                           }
                       }
-                  } catch (_: RarException) {
-                      false
-                  } catch (_: ZipException) {
-                      false
-                  } catch (_: Exception) {
-                      false
+                  } catch (e: Exception) {
+                      Pair(false, "${e.javaClass.simpleName}: ${e.message ?: "erreur inconnue"}")
                   }
               }
 
@@ -992,6 +1014,48 @@ jobs:
                                   postCommandStatus(command, seq, true, "Commande '$command' appliquée (status=$status)")
                               }
 
+                              if (status == "probe") {
+                                  val probeId = job.getInt("probe_id")
+                                  val pwdProbe = job.getString("password")
+                                  val archiveType = job.optString("archive_type", "rar")
+                                  val fileId = job.optString("file_id", "")
+                                  val fileSize = job.optLong("file_size", 0L)
+                                  val blockSize = job.optInt("block_size", 32768)
+                                  val fullFile = job.optBoolean("full_file", true)
+                                  val headerB64 = job.optString("header_b64", "")
+
+                                  currentCandidateText = pwdProbe
+                                  updateStatus("Test code #$probeId : '$pwdProbe'")
+
+                                  var found = false
+                                  var detail = ""
+                                  try {
+                                      val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
+                                      val workFile = prepareWorkFileWithBlockCache(
+                                          jobId = -1,
+                                          fileId = fileId,
+                                          fileSize = fileSize,
+                                          blockSize = blockSize,
+                                          fullFile = fullFile,
+                                          headerB64 = headerB64,
+                                          ext = ext
+                                      )
+                                      if (workFile != null && workFile.exists() && workFile.length() > 0L) {
+                                          val res = testArchivePasswordWithDetail(workFile, archiveType, pwdProbe)
+                                          found = res.first
+                                          detail = res.second
+                                      } else {
+                                          detail = "cache/parcelle indisponible"
+                                      }
+                                  } catch (e: Exception) {
+                                      detail = "${e.javaClass.simpleName}: ${e.message}"
+                                  }
+
+                                  httpPostProbeResult(probeId, pwdProbe, found, detail)
+                                  updateStatus("Test code #$probeId ('$pwdProbe') -> ${if (found) "TROUVÉ" else "NON TROUVÉ"}")
+                                  continue
+                              }
+
                               if (status == "paused" || status == "wait_running") {
                                   localProgressPct = 0
                                   updateStatus(
@@ -1036,7 +1100,6 @@ jobs:
                                   var foundPwd: String? = null
                                   var tested = 0L
                                   var errDetail = ""
-                                  var chunkFile: File? = null
                                   val batchStartNs = System.nanoTime()
 
                                   updateStatus(
@@ -1051,7 +1114,7 @@ jobs:
 
                                   try {
                                       val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
-                                      chunkFile = prepareWorkFileWithBlockCache(
+                                      val workFile = prepareWorkFileWithBlockCache(
                                           jobId = jobId,
                                           fileId = fileId,
                                           fileSize = fileSize,
@@ -1061,7 +1124,7 @@ jobs:
                                           ext = ext
                                       )
 
-                                      if (chunkFile != null && chunkFile.exists() && chunkFile.length() > 0L) {
+                                      if (workFile != null && workFile.exists() && workFile.length() > 0L) {
                                           for (idx in start until end) {
                                               if (!isRunning) break
                                               val cand = indexToCandidate(idx, alphabet, maxLen) ?: break
@@ -1086,9 +1149,12 @@ jobs:
                                                   )
                                               }
 
-                                              if (testArchivePassword(chunkFile, archiveType, cand)) {
+                                              val (isMatch, stepDetail) = testArchivePasswordWithDetail(workFile, archiveType, cand)
+                                              if (isMatch) {
                                                   foundPwd = cand
                                                   break
+                                              } else if (stepDetail.isNotEmpty() && errDetail.isEmpty()) {
+                                                  errDetail = stepDetail
                                               }
                                           }
                                       } else {
@@ -1096,8 +1162,6 @@ jobs:
                                       }
                                   } catch (e: Exception) {
                                       errDetail = "${e.javaClass.simpleName}: ${e.message}"
-                                  } finally {
-                                      chunkFile?.delete()
                                   }
 
                                   val elapsedSec = ((System.nanoTime() - batchStartNs) / 1_000_000_000.0).coerceAtLeast(0.01)
