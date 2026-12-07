@@ -61,21 +61,33 @@ jobs:
                       dy = y - cy
                       dist = math.hypot(dx, dy)
                       on_bolt = abs(dx + dy * 0.45) < (size * 0.08) and abs(dy) < (size * 0.28)
-                      if on_bolt: r, g, b, a = 255, 193, 7, 255
-                      elif r_inner <= dist <= r_outer: r, g, b, a = 0, 229, 255, 255
-                      elif dist < r_inner: r, g, b, a = 23, 37, 64, 255
-                      else: r, g, b, a = 15, 23, 42, 255
+                      if on_bolt:
+                          r, g, b, a = 255, 193, 7, 255
+                      elif r_inner <= dist <= r_outer:
+                          r, g, b, a = 0, 229, 255, 255
+                      elif dist < r_inner:
+                          r, g, b, a = 23, 37, 64, 255
+                      else:
+                          r, g, b, a = 15, 23, 42, 255
                       row.extend((r, g, b, a))
                   rows.append(b"\x00" + bytes(row))
               raw = b"".join(rows)
+
               def chunk(tag, data):
                   crc = zlib.crc32(tag + data) & 0xFFFFFFFF
                   return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", crc)
+
               ihdr = struct.pack("!IIBBBBB", size, size, 8, 6, 0, 0, 0)
               idat = zlib.compress(raw, level=9)
               return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
-          sizes = {"mipmap-mdpi": 48, "mipmap-hdpi": 72, "mipmap-xhdpi": 96,
-                   "mipmap-xxhdpi": 144, "mipmap-xxxhdpi": 192}
+
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
           for folder, sz in sizes.items():
               png_bytes = make_png(sz)
               for name in ("ic_launcher.png", "ic_launcher_round.png"):
@@ -90,11 +102,18 @@ jobs:
 
           cat << 'EOF' > apk-build/settings.gradle
           pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
           }
           dependencyResolutionManagement {
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories { google(); mavenCentral() }
+              repositories {
+                  google()
+                  mavenCentral()
+              }
           }
           rootProject.name = "MobileGridWorker"
           include ':app'
@@ -112,9 +131,11 @@ jobs:
               id 'com.android.application'
               id 'org.jetbrains.kotlin.android'
           }
+
           android {
               namespace 'com.mobilegrid.worker'
               compileSdk 34
+
               defaultConfig {
                   applicationId "com.mobilegrid.worker"
                   minSdk 24
@@ -122,7 +143,11 @@ jobs:
                   versionCode ${APP_VERSION_CODE}
                   versionName "${APP_VERSION_NAME}"
               }
-              buildFeatures { buildConfig true }
+
+              buildFeatures {
+                  buildConfig true
+              }
+
               signingConfigs {
                   release {
                       storeFile file(System.getenv("KEYSTORE_PATH") ?: "keystore.jks")
@@ -131,18 +156,23 @@ jobs:
                       keyPassword System.getenv("KEY_PASSWORD") ?: ""
                   }
               }
+
               buildTypes {
                   release {
                       minifyEnabled false
                       signingConfig signingConfigs.release
                   }
               }
+
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
               }
-              kotlinOptions { jvmTarget = '17' }
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
           }
+
           dependencies {
               implementation 'androidx.appcompat:appcompat:1.6.1'
               implementation 'com.github.junrar:junrar:8.1.0'
@@ -166,6 +196,7 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
               <application
                   android:icon="@mipmap/ic_launcher"
                   android:roundIcon="@mipmap/ic_launcher_round"
@@ -181,11 +212,13 @@ jobs:
                           android:name="android.support.FILE_PROVIDER_PATHS"
                           android:resource="@xml/file_paths" />
                   </provider>
+
                   <service
                       android:name=".WorkerService"
                       android:enabled="true"
                       android:exported="false"
                       android:foregroundServiceType="dataSync" />
+
                   <activity
                       android:name=".MainActivity"
                       android:exported="true">
@@ -205,55 +238,110 @@ jobs:
               android:layout_height="match_parent"
               android:orientation="vertical"
               android:padding="16dp">
-              <TextView android:id="@+id/tvVersion"
-                  android:layout_width="match_parent" android:layout_height="wrap_content"
+
+              <TextView
+                  android:id="@+id/tvVersion"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
                   android:layout_marginBottom="6dp"
-                  android:text="Version : chargement..." android:textStyle="bold" android:textSize="14sp" />
-              <EditText android:id="@+id/etServerUrl"
-                  android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:hint="http://192.168.100.14:8000" android:inputType="textUri"
+                  android:text="Version : chargement..."
+                  android:textStyle="bold"
+                  android:textSize="14sp" />
+
+              <EditText
+                  android:id="@+id/etServerUrl"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:hint="http://192.168.100.14:8000"
+                  android:inputType="textUri"
                   android:text="http://192.168.100.14:8000" />
-              <EditText android:id="@+id/etAuthToken"
-                  android:layout_width="match_parent" android:layout_height="wrap_content"
+
+              <EditText
+                  android:id="@+id/etAuthToken"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
                   android:layout_marginTop="6dp"
-                  android:hint="Token optionnel" android:inputType="textPassword" />
-              <androidx.appcompat.widget.SwitchCompat android:id="@+id/swKeepScreenOn"
-                  android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:layout_marginTop="8dp" android:checked="true"
-                  android:text="Keep screen on" />
-              <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:layout_marginTop="8dp" android:orientation="horizontal">
-                  <Button android:id="@+id/btnToggle"
-                      android:layout_width="0dp" android:layout_height="wrap_content"
-                      android:layout_weight="1" android:text="Arrêter" />
-                  <Button android:id="@+id/btnCheckUpdate"
-                      android:layout_width="0dp" android:layout_height="wrap_content"
-                      android:layout_marginStart="8dp" android:layout_weight="1"
+                  android:hint="Token optionnel (si GRID_AUTH_TOKEN actif)"
+                  android:inputType="textPassword" />
+
+              <androidx.appcompat.widget.SwitchCompat
+                  android:id="@+id/swKeepScreenOn"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="8dp"
+                  android:checked="true"
+                  android:text="Keep screen on (ON/OFF)" />
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="8dp"
+                  android:orientation="horizontal">
+
+                  <Button
+                      android:id="@+id/btnToggle"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:text="Arrêter" />
+
+                  <Button
+                      android:id="@+id/btnCheckUpdate"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="8dp"
+                      android:layout_weight="1"
                       android:text="Vérifier MAJ" />
               </LinearLayout>
-              <TextView android:id="@+id/tvLocalLabel"
-                  android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:layout_marginTop="14dp" android:text="Progression locale : 0%"
+
+              <TextView
+                  android:id="@+id/tvLocalLabel"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="14dp"
+                  android:text="Progression locale du lot : 0%"
                   android:textStyle="bold" />
-              <ProgressBar android:id="@+id/pbLocal"
+
+              <ProgressBar
+                  android:id="@+id/pbLocal"
                   style="?android:attr/progressBarStyleHorizontal"
-                  android:layout_width="match_parent" android:layout_height="18dp"
-                  android:layout_marginTop="4dp" android:max="100" android:progress="0" />
-              <TextView android:id="@+id/tvGlobalLabel"
-                  android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:layout_marginTop="10dp" android:text="Progression globale : 0.0%"
+                  android:layout_width="match_parent"
+                  android:layout_height="18dp"
+                  android:layout_marginTop="4dp"
+                  android:max="100"
+                  android:progress="0" />
+
+              <TextView
+                  android:id="@+id/tvGlobalLabel"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="10dp"
+                  android:text="Progression globale : 0.0%"
                   android:textStyle="bold" />
-              <ProgressBar android:id="@+id/pbGlobal"
+
+              <ProgressBar
+                  android:id="@+id/pbGlobal"
                   style="?android:attr/progressBarStyleHorizontal"
-                  android:layout_width="match_parent" android:layout_height="18dp"
-                  android:layout_marginTop="4dp" android:max="1000" android:progress="0" />
-              <TextView android:id="@+id/tvTelemetry"
-                  android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:layout_marginTop="10dp" android:text="Vitesse : 0 e/s"
+                  android:layout_width="match_parent"
+                  android:layout_height="18dp"
+                  android:layout_marginTop="4dp"
+                  android:max="1000"
+                  android:progress="0" />
+
+              <TextView
+                  android:id="@+id/tvTelemetry"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="10dp"
+                  android:text="Vitesse : 0 e/s | Bat : --% | Temp : --°C"
                   android:textSize="13sp" />
-              <TextView android:id="@+id/tvStatus"
-                  android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:layout_marginTop="12dp" android:text="État : démarrage..."
+
+              <TextView
+                  android:id="@+id/tvStatus"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="12dp"
+                  android:text="État : démarrage..."
                   android:textSize="15sp" />
           </LinearLayout>
           EOF
@@ -265,7 +353,6 @@ jobs:
           import android.app.NotificationChannel
           import android.app.NotificationManager
           import android.app.Service
-          import android.content.BroadcastReceiver
           import android.content.Context
           import android.content.Intent
           import android.content.IntentFilter
@@ -298,11 +385,17 @@ jobs:
           import javax.crypto.spec.SecretKeySpec
           import kotlin.concurrent.thread
 
-          private data class Rar5PswInfo(val salt: ByteArray, val lg2Count: Int, val pswCheck: ByteArray)
+          private data class Rar5PswInfo(
+              val salt: ByteArray,
+              val lg2Count: Int,
+              val pswCheck: ByteArray
+          )
 
           private fun readVint(data: ByteArray, start: Int, end: Int): Pair<Long, Int>? {
               if (start >= end) return null
-              var value = 0L; var shift = 0; var pos = start
+              var value = 0L
+              var shift = 0
+              var pos = start
               while (pos < end) {
                   val b = data[pos].toInt() and 0xFF
                   value = value or ((b.toLong() and 0x7FL) shl shift)
@@ -314,35 +407,101 @@ jobs:
               return null
           }
 
+          private fun parseRar5PswInfoFromBuffer(data: ByteArray): Rar5PswInfo? {
+              if (data.size < 8) return null
+              val sig = byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00)
+              for (i in 0 until 8) if (data[i] != sig[i]) return null
+
+              var pos = 8
+              while (pos + 5 < data.size) {
+                  pos += 4
+                  val hs = readVint(data, pos, data.size) ?: return null
+                  val headerSize = hs.first
+                  val bodyStart = hs.second
+                  if (headerSize < 4L || headerSize > 16_777_216L) return null
+                  val headerEnd = bodyStart + headerSize.toInt() - 4
+                  if (headerEnd > data.size || headerEnd <= bodyStart) return null
+
+                  var p = bodyStart
+                  val ht = readVint(data, p, headerEnd) ?: return null
+                  val headerType = ht.first
+                  p = ht.second
+                  val hf = readVint(data, p, headerEnd) ?: return null
+                  val headerFlags = hf.first
+                  p = hf.second
+
+                  if ((headerFlags and 0x0001L) != 0L) {
+                      val es = readVint(data, p, headerEnd) ?: return null
+                      p = es.second
+                  }
+                  if ((headerFlags and 0x0002L) != 0L) {
+                      val ds = readVint(data, p, headerEnd) ?: return null
+                      p = ds.second
+                  }
+
+                  if (headerType == 4L) {
+                      val hk = readVint(data, p, headerEnd) ?: return null
+                      p = hk.second
+                      if (p + 1 + 16 + 8 > headerEnd) return null
+                      val lg2 = data[p].toInt() and 0xFF
+                      if (lg2 < 1 || lg2 > 30) return null
+                      val salt = data.copyOfRange(p + 1, p + 17)
+                      val pswCheck = data.copyOfRange(p + 17, p + 25)
+                      return Rar5PswInfo(salt, lg2, pswCheck)
+                  }
+
+                  if (headerEnd <= pos) return null
+                  pos = headerEnd
+              }
+              return null
+          }
+
           private fun parseRar5PswInfoFromFile(workFile: File): Rar5PswInfo? {
               if (!workFile.exists() || workFile.length() < 8) return null
               val fileLen = workFile.length()
               RandomAccessFile(workFile, "r").use { raf ->
-                  val sig = ByteArray(8); raf.readFully(sig)
+                  val sig = ByteArray(8)
+                  raf.readFully(sig)
                   val expected = byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00)
                   for (i in 0 until 8) if (sig[i] != expected[i]) return null
+
                   var pos = 8L
                   while (pos + 5 < fileLen) {
                       pos += 4
-                      val headerHead = ByteArray(512); raf.seek(pos)
-                      val n = raf.read(headerHead); if (n < 1) return null
+                      val headerHead = ByteArray(512)
+                      raf.seek(pos)
+                      val n = raf.read(headerHead)
+                      if (n < 1) return null
                       val slice = headerHead.copyOf(n)
                       val hs = readVint(slice, 0, slice.size) ?: return null
-                      val headerSize = hs.first; val bodyStartRel = hs.second
+                      val headerSize = hs.first
+                      val bodyStartRel = hs.second
                       if (headerSize < 4L || headerSize > 16_777_216L) return null
                       val bodyAbsStart = pos + bodyStartRel
                       val headerAbsEnd = bodyAbsStart + headerSize - 4
                       if (headerAbsEnd > fileLen) return null
+
                       val headerLen = (headerAbsEnd - pos).toInt()
                       if (headerLen <= 0 || headerLen > 1_048_576) return null
-                      val headerBuf = ByteArray(headerLen); raf.seek(pos); raf.readFully(headerBuf)
+                      val headerBuf = ByteArray(headerLen)
+                      raf.seek(pos)
+                      raf.readFully(headerBuf)
                       var p = bodyStartRel
                       val ht = readVint(headerBuf, p, headerBuf.size) ?: return null
-                      val headerType = ht.first; p = ht.second
+                      val headerType = ht.first
+                      p = ht.second
                       val hf = readVint(headerBuf, p, headerBuf.size) ?: return null
-                      val headerFlags = hf.first; p = hf.second
-                      if ((headerFlags and 0x0001L) != 0L) { val es = readVint(headerBuf, p, headerBuf.size) ?: return null; p = es.second }
-                      if ((headerFlags and 0x0002L) != 0L) { val ds = readVint(headerBuf, p, headerBuf.size) ?: return null; p = ds.second }
+                      val headerFlags = hf.first
+                      p = hf.second
+                      if ((headerFlags and 0x0001L) != 0L) {
+                          val es = readVint(headerBuf, p, headerBuf.size) ?: return null
+                          p = es.second
+                      }
+                      if ((headerFlags and 0x0002L) != 0L) {
+                          val ds = readVint(headerBuf, p, headerBuf.size) ?: return null
+                          p = ds.second
+                      }
+
                       if (headerType == 4L) {
                           val hk = readVint(headerBuf, p, headerBuf.size) ?: return null
                           p = hk.second
@@ -353,6 +512,7 @@ jobs:
                           val pswCheck = headerBuf.copyOfRange(p + 17, p + 25)
                           return Rar5PswInfo(salt, lg2, pswCheck)
                       }
+
                       pos = headerAbsEnd
                   }
               }
@@ -362,13 +522,19 @@ jobs:
           private fun pbkdf2HmacSha256(passwordBytes: ByteArray, salt: ByteArray, iterations: Int, dkLen: Int): ByteArray {
               val mac = Mac.getInstance("HmacSHA256")
               mac.init(SecretKeySpec(passwordBytes, "HmacSHA256"))
-              val hLen = 32; val blocks = (dkLen + hLen - 1) / hLen
+              val hLen = 32
+              val blocks = (dkLen + hLen - 1) / hLen
               val result = ByteArray(blocks * hLen)
               for (block in 1..blocks) {
                   mac.update(salt)
-                  mac.update(byteArrayOf(((block shr 24) and 0xFF).toByte(), ((block shr 16) and 0xFF).toByte(),
-                      ((block shr 8) and 0xFF).toByte(), (block and 0xFF).toByte()))
-                  var u = mac.doFinal(); val t = u.copyOf()
+                  mac.update(byteArrayOf(
+                      ((block shr 24) and 0xFF).toByte(),
+                      ((block shr 16) and 0xFF).toByte(),
+                      ((block shr 8) and 0xFF).toByte(),
+                      (block and 0xFF).toByte()
+                  ))
+                  var u = mac.doFinal()
+                  val t = u.copyOf()
                   for (iter in 2..iterations) {
                       u = mac.doFinal(u)
                       for (i in t.indices) t[i] = (t[i].toInt() xor u[i].toInt()).toByte()
@@ -379,16 +545,20 @@ jobs:
           }
 
           private fun computeRar5PswCheck(password: String, salt: ByteArray, lg2Count: Int): ByteArray {
-              val safeLg2 = minOf(lg2Count, 30); val iterations = 1 shl safeLg2
+              val safeLg2 = minOf(lg2Count, 30)
+              val iterations = 1 shl safeLg2
               val key = pbkdf2HmacSha256(password.toByteArray(Charsets.UTF_8), salt, iterations, 32)
               val check = ByteArray(8)
-              for (i in 0 until 8) check[i] = (key[i].toInt() xor key[i+8].toInt() xor key[i+16].toInt() xor key[i+24].toInt()).toByte()
+              for (i in 0 until 8) {
+                  check[i] = (key[i].toInt() xor key[i + 8].toInt() xor key[i + 16].toInt() xor key[i + 24].toInt()).toByte()
+              }
               return check
           }
 
           private fun rar5PswCheckMatches(info: Rar5PswInfo, password: String): Boolean {
               if (info.pswCheck.isEmpty()) return false
-              return computeRar5PswCheck(password, info.salt, info.lg2Count).contentEquals(info.pswCheck)
+              val calc = computeRar5PswCheck(password, info.salt, info.lg2Count)
+              return calc.contentEquals(info.pswCheck)
           }
 
           class WorkerService : Service() {
@@ -437,23 +607,11 @@ jobs:
               private var cachedWorkFile: File? = null
               private var cachedRaf: RandomAccessFile? = null
               private val fetchedBlocks = HashSet<Long>()
+
               private var cachedPswInfo: Rar5PswInfo? = null
 
               private val githubVersionUrl =
                   "https://github.com/gcomptedz/mobile-grid-poc/releases/download/worker-latest/version.json"
-
-              // BroadcastReceiver pour reset updateInProgress à la confirmation système
-              private val packageReplacedReceiver = object : BroadcastReceiver() {
-                  override fun onReceive(ctx: Context?, intent: Intent?) {
-                      if (intent?.action == Intent.ACTION_PACKAGE_REPLACED) {
-                          val pkg = intent.data?.schemeSpecificPart
-                          if (pkg == packageName) {
-                              updateInProgress = false
-                              updateStatus("MAJ installée avec succès")
-                          }
-                      }
-                  }
-              }
 
               override fun onBind(intent: Intent?): IBinder? = null
 
@@ -461,18 +619,18 @@ jobs:
                   super.onCreate()
                   createNotificationChannel()
                   refreshBatteryTelemetry()
-                  val filter = IntentFilter().apply {
-                      addAction(Intent.ACTION_PACKAGE_REPLACED)
-                      addDataScheme("package")
-                  }
-                  try { registerReceiver(packageReplacedReceiver, filter) } catch (_: Throwable) {}
               }
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
                   val urlExtra = intent?.getStringExtra(EXTRA_BASE_URL)
                   if (!urlExtra.isNullOrBlank()) baseUrl = urlExtra.trim().trimEnd('/')
-                  if (intent?.hasExtra(EXTRA_AUTH_TOKEN) == true) authToken = intent.getStringExtra(EXTRA_AUTH_TOKEN)?.trim() ?: ""
-                  if (intent?.hasExtra(EXTRA_KEEP_SCREEN_ON) == true) keepScreenOnEnabled = intent.getBooleanExtra(EXTRA_KEEP_SCREEN_ON, true)
+                  if (intent?.hasExtra(EXTRA_AUTH_TOKEN) == true) {
+                      authToken = intent.getStringExtra(EXTRA_AUTH_TOKEN)?.trim() ?: ""
+                  }
+                  if (intent?.hasExtra(EXTRA_KEEP_SCREEN_ON) == true) {
+                      keepScreenOnEnabled = intent.getBooleanExtra(EXTRA_KEEP_SCREEN_ON, true)
+                  }
+
                   when (intent?.action) {
                       ACTION_STOP -> {
                           stopWorker()
@@ -493,7 +651,11 @@ jobs:
                               acquireLocks()
                               startForeground(NOTIF_ID, buildNotification("Connexion au serveur..."))
                               refreshBatteryTelemetry()
-                              postRemoteLog("INFO", "Service démarré sur ${Build.MODEL} (v${BuildConfig.VERSION_NAME}#${BuildConfig.VERSION_CODE})")
+                              postRemoteLog(
+                                  "INFO",
+                                  "Service démarré sur ${Build.MODEL} (v${BuildConfig.VERSION_NAME}#${BuildConfig.VERSION_CODE}) " +
+                                      "ScreenOn=$keepScreenOnEnabled Bat=${batteryPct}% Temp=${tempCelsius}°C"
+                              )
                               startWorkerLoop()
                           } else updateStatus(currentStatus)
                       }
@@ -501,10 +663,7 @@ jobs:
                   return START_STICKY
               }
 
-              override fun onDestroy() {
-                  try { unregisterReceiver(packageReplacedReceiver) } catch (_: Throwable) {}
-                  stopWorker(); super.onDestroy()
-              }
+              override fun onDestroy() { stopWorker(); super.onDestroy() }
 
               private fun applyAuthHeader(conn: HttpURLConnection) {
                   if (authToken.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $authToken")
@@ -513,11 +672,13 @@ jobs:
               private fun readStreamLimited(inputStream: InputStream, maxBytes: Int = MAX_JSON_BYTES): String {
                   BufferedInputStream(inputStream).use { input ->
                       val out = ByteArrayOutputStream()
-                      val buf = ByteArray(8192); var total = 0
+                      val buf = ByteArray(8192)
+                      var total = 0
                       while (true) {
-                          val n = input.read(buf); if (n == -1) break
+                          val n = input.read(buf)
+                          if (n == -1) break
                           total += n
-                          if (total > maxBytes) throw IllegalStateException("Réponse trop volumineuse")
+                          if (total > maxBytes) throw IllegalStateException("Réponse trop volumineuse ($total o)")
                           out.write(buf, 0, n)
                       }
                       return out.toString("UTF-8")
@@ -525,15 +686,23 @@ jobs:
               }
 
               private fun stopWorker() {
-                  isRunning = false; releaseLocks(); clearSliceCache(); cachedPswInfo = null
+                  isRunning = false
+                  releaseLocks()
+                  clearSliceCache()
+                  cachedPswInfo = null
                   updateStatus("État : arrêté")
               }
 
               private fun clearSliceCache() {
                   synchronized(cacheLock) {
-                      fetchedBlocks.clear(); cachedFileId = ""; cachedFileSize = 0L
+                      fetchedBlocks.clear()
+                      cachedFileId = ""
+                      cachedFileSize = 0L
                       try { cachedRaf?.close() } catch (_: Exception) {}
-                      cachedRaf = null; cachedWorkFile?.delete(); cachedWorkFile = null; cachedPswInfo = null
+                      cachedRaf = null
+                      cachedWorkFile?.delete()
+                      cachedWorkFile = null
+                      cachedPswInfo = null
                   }
               }
 
@@ -586,7 +755,7 @@ jobs:
               private fun buildNotification(text: String): Notification {
                   val screenTag = if (keepScreenOnEnabled) "Screen:ON" else "Screen:OFF"
                   return NotificationCompat.Builder(this, CHANNEL_ID)
-                      .setContentTitle("GridWorker v${BuildConfig.VERSION_NAME} ($screenTag | ${batteryPct}%)")
+                      .setContentTitle("GridWorker v${BuildConfig.VERSION_NAME} ($screenTag | ${batteryPct}% ${if (tempCelsius >= 0f) "${tempCelsius}°C" else ""})")
                       .setContentText(text)
                       .setSmallIcon(R.mipmap.ic_launcher)
                       .setOngoing(true)
@@ -602,27 +771,35 @@ jobs:
               }
 
               private fun releaseLocks() {
-                  wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
-                  wifiLock?.let { if (it.isHeld) it.release() }; wifiLock = null
+                  wakeLock?.let { if (it.isHeld) it.release() }
+                  wakeLock = null
+                  wifiLock?.let { if (it.isHeld) it.release() }
+                  wifiLock = null
               }
 
               private fun postJson(endpoint: String, obj: JSONObject) {
                   try {
                       val payload = obj.toString()
                       val conn = (URL("$baseUrl$endpoint").openConnection() as HttpURLConnection).apply {
-                          requestMethod = "POST"; connectTimeout = 4000; readTimeout = 4000; doOutput = true
+                          requestMethod = "POST"
+                          connectTimeout = 4000
+                          readTimeout = 4000
+                          doOutput = true
                           setRequestProperty("Content-Type", "application/json")
                           setRequestProperty("X-Worker-Id", Build.MODEL)
                           applyAuthHeader(this)
                       }
                       OutputStreamWriter(conn.outputStream).use { it.write(payload) }
-                      conn.inputStream.use { it.readBytes() }; conn.disconnect()
+                      conn.inputStream.use { it.readBytes() }
+                      conn.disconnect()
                   } catch (_: Throwable) {}
               }
 
               private fun postRemoteLog(level: String, message: String) {
                   val obj = JSONObject().apply {
-                      put("worker_id", Build.MODEL); put("level", level); put("message", message)
+                      put("worker_id", Build.MODEL)
+                      put("level", level)
+                      put("message", message)
                       put("telemetry", buildTelemetryJson())
                   }
                   thread(start = true) { postJson("/log", obj) }
@@ -630,32 +807,44 @@ jobs:
 
               private fun postCommandStatus(command: String, seq: Int, ok: Boolean, detail: String) {
                   val obj = JSONObject().apply {
-                      put("worker_id", Build.MODEL); put("command", command); put("command_seq", seq)
-                      put("ok", ok); put("detail", detail); put("telemetry", buildTelemetryJson())
+                      put("worker_id", Build.MODEL)
+                      put("command", command)
+                      put("command_seq", seq)
+                      put("ok", ok)
+                      put("detail", detail)
+                      put("telemetry", buildTelemetryJson())
                   }
                   thread(start = true) { postJson("/command_status", obj) }
               }
 
               private fun httpPostProbeResult(probeId: Int, password: String, found: Boolean, detail: String) {
                   val payload = JSONObject().apply {
-                      put("probe_id", probeId); put("worker_id", Build.MODEL)
-                      put("password", password); put("found", found); put("detail", detail)
+                      put("probe_id", probeId)
+                      put("worker_id", Build.MODEL)
+                      put("password", password)
+                      put("found", found)
+                      put("detail", detail)
                       put("telemetry", buildTelemetryJson())
                   }.toString()
                   try {
                       val conn = (URL("$baseUrl/probe_result").openConnection() as HttpURLConnection).apply {
-                          requestMethod = "POST"; connectTimeout = 5000; readTimeout = 5000; doOutput = true
+                          requestMethod = "POST"
+                          connectTimeout = 5000
+                          readTimeout = 5000
+                          doOutput = true
                           setRequestProperty("Content-Type", "application/json")
                           applyAuthHeader(this)
                       }
                       OutputStreamWriter(conn.outputStream).use { it.write(payload) }
-                      conn.inputStream.use { it.readBytes() }; conn.disconnect()
+                      conn.inputStream.use { it.readBytes() }
+                      conn.disconnect()
                   } catch (_: Throwable) {}
               }
 
               private fun totalSpace(alphabet: String, maxLen: Int): Long {
                   if (alphabet.isEmpty() || maxLen < 1) return 0L
-                  val base = alphabet.length.toLong(); var total = 0L
+                  val base = alphabet.length.toLong()
+                  var total = 0L
                   for (length in 1..maxLen) {
                       var count = 1L
                       for (i in 0 until length) count *= base
@@ -669,39 +858,47 @@ jobs:
                   FileInputStream(file).use { input ->
                       val buf = ByteArray(16384)
                       while (true) {
-                          val n = input.read(buf); if (n == -1) break
+                          val n = input.read(buf)
+                          if (n == -1) break
                           md.update(buf, 0, n)
                       }
                   }
+                  val digest = md.digest()
                   val sb = StringBuilder()
-                  for (b in md.digest()) sb.append(String.format("%02x", b))
+                  for (b in digest) sb.append(String.format("%02x", b))
                   return sb.toString()
               }
 
               private fun ensureInstallPermission(): Boolean {
                   if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
                   return try {
-                      if (packageManager.canRequestPackageInstalls()) true
-                      else {
+                      if (packageManager.canRequestPackageInstalls()) {
+                          true
+                      } else {
                           val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
                               data = Uri.parse("package:$packageName")
                               addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                           }
                           startActivity(intent)
-                          updateStatus("Autorisez 'Installer des applis inconnues' pour GridWorker puis relancez.")
+                          updateStatus("Autorisez 'Installer des applis inconnues' pour GridWorker puis relancez la MAJ.")
                           false
                       }
                   } catch (t: Throwable) {
-                      updateStatus("Impossible d'ouvrir les paramètres : ${t.message}"); false
+                      updateStatus("Impossible d'ouvrir les paramètres : ${t.message}")
+                      false
                   }
               }
 
               private fun checkAndInstallApkUpdate(verbose: Boolean): Pair<Boolean, String> {
-                  if (updateInProgress) return Pair(false, "Mise à jour déjà en cours, attendez la confirmation système.")
+                  if (updateInProgress) {
+                      return Pair(false, "Mise à jour déjà en cours, attendez la fin de l'installation.")
+                  }
                   updateInProgress = true
                   try {
                       val conn = (URL(githubVersionUrl).openConnection() as HttpURLConnection).apply {
-                          requestMethod = "GET"; connectTimeout = 6000; readTimeout = 6000
+                          requestMethod = "GET"
+                          connectTimeout = 6000
+                          readTimeout = 6000
                           setRequestProperty("User-Agent", "MobileGridWorker/${BuildConfig.VERSION_CODE}")
                       }
                       val codeHttp = conn.responseCode
@@ -712,27 +909,35 @@ jobs:
                           updateInProgress = false
                           return Pair(false, errMsg)
                       }
-                      val body = readStreamLimited(conn.inputStream, 65536); conn.disconnect()
+                      val body = readStreamLimited(conn.inputStream, 65536)
+                      conn.disconnect()
+
                       val json = JSONObject(body)
                       val remoteCode = json.optInt("version_code", BuildConfig.VERSION_CODE)
                       val remoteName = json.optString("version_name", "")
                       val apkUrl = json.optString("apk_url", "")
                       val expectedSha = json.optString("apk_sha256", "")
+
                       if (remoteCode <= BuildConfig.VERSION_CODE || apkUrl.isEmpty()) {
                           val infoMsg = "Déjà à jour (local=#${BuildConfig.VERSION_CODE}, distant=#$remoteCode)"
                           if (verbose) updateStatus(infoMsg)
                           updateInProgress = false
                           return Pair(true, infoMsg)
                       }
+
                       if (!ensureInstallPermission()) {
                           updateInProgress = false
                           return Pair(false, "Autorisation 'Installer des applis inconnues' requise (écran Paramètres ouvert)")
                       }
+
                       updateStatus("MAJ v$remoteName (#$remoteCode) : téléchargement APK...")
                       val apkFile = File(cacheDir, "update.apk")
                       if (apkFile.exists()) apkFile.delete()
+
                       val dlConn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-                          instanceFollowRedirects = true; connectTimeout = 10000; readTimeout = 60000
+                          instanceFollowRedirects = true
+                          connectTimeout = 10000
+                          readTimeout = 60000
                           setRequestProperty("User-Agent", "MobileGridWorker/${BuildConfig.VERSION_CODE}")
                       }
                       val dlCode = dlConn.responseCode
@@ -747,30 +952,38 @@ jobs:
                           FileOutputStream(apkFile).use { out ->
                               val buf = ByteArray(16384)
                               while (true) {
-                                  val n = input.read(buf); if (n == -1) break
+                                  val n = input.read(buf)
+                                  if (n == -1) break
                                   out.write(buf, 0, n)
                               }
                           }
                       }
                       dlConn.disconnect()
                       val apkSize = apkFile.length()
+
                       if (!apkFile.exists() || apkSize == 0L) {
-                          updateStatus("Erreur MAJ : APK vide")
+                          updateStatus("Erreur MAJ : APK vide après téléchargement")
                           updateInProgress = false
                           return Pair(false, "APK vide")
                       }
+
                       if (expectedSha.isNotEmpty()) {
                           updateStatus("Vérification SHA-256...")
                           val actualSha = sha256OfFile(apkFile)
                           if (!actualSha.equals(expectedSha, ignoreCase = true)) {
                               apkFile.delete()
-                              val errMsg = "SHA-256 invalide"
+                              val errMsg = "SHA-256 invalide (attendu=$expectedSha, obtenu=$actualSha)"
                               updateStatus("Erreur MAJ : $errMsg")
                               updateInProgress = false
                               return Pair(false, errMsg)
                           }
                       }
-                      val uri: Uri = FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", apkFile)
+
+                      val uri: Uri = FileProvider.getUriForFile(
+                          this,
+                          "${BuildConfig.APPLICATION_ID}.fileprovider",
+                          apkFile
+                      )
                       val installIntent = Intent(Intent.ACTION_VIEW).apply {
                           setDataAndType(uri, "application/vnd.android.package-archive")
                           addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -778,14 +991,15 @@ jobs:
                       }
                       updateStatus("Installation MAJ #$remoteCode (${apkSize} o)...")
                       startActivity(installIntent)
-                      // Timeout de sécurité : 10 min. Reset normal via BroadcastReceiver.
+
+                      // Réinitialiser updateInProgress après 60s : l'utilisateur a le temps
+                      // de voir l'écran d'installation et de valider, sans qu'un 2e clic
+                      // ne lance une 2e session en parallèle.
                       thread(start = true) {
-                          Thread.sleep(600_000)
-                          if (updateInProgress) {
-                              updateInProgress = false
-                              postRemoteLog("WARN", "MAJ : timeout 10 min sans confirmation système")
-                          }
+                          Thread.sleep(60_000)
+                          updateInProgress = false
                       }
+
                       return Pair(true, "APK ${apkSize} o téléchargé, installateur lancé (#$remoteCode)")
                   } catch (t: Throwable) {
                       updateInProgress = false
@@ -797,14 +1011,17 @@ jobs:
 
               private fun indexToCandidate(idx: Long, alphabet: String, maxLen: Int): String? {
                   if (alphabet.isEmpty()) return null
-                  val base = alphabet.length.toLong(); var current = idx
+                  val base = alphabet.length.toLong()
+                  var current = idx
                   for (length in 1..maxLen) {
                       var count = 1L
                       for (i in 0 until length) count *= base
                       if (current < count) {
-                          val chars = CharArray(length); var rem = current
+                          val chars = CharArray(length)
+                          var rem = current
                           for (pos in length - 1 downTo 0) {
-                              chars[pos] = alphabet[(rem % base).toInt()]; rem /= base
+                              chars[pos] = alphabet[(rem % base).toInt()]
+                              rem /= base
                           }
                           return String(chars)
                       }
@@ -819,19 +1036,27 @@ jobs:
                       try {
                           val urlStr = "$baseUrl/slice?file_id=$fileId&offset=$offset&length=$length"
                           val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                              requestMethod = "GET"; connectTimeout = 5000; readTimeout = 8000
+                              requestMethod = "GET"
+                              connectTimeout = 5000
+                              readTimeout = 8000
                               setRequestProperty("X-Worker-Id", Build.MODEL)
                               applyAuthHeader(this)
                           }
                           val code = conn.responseCode
                           if (code == 409) { conn.disconnect(); clearSliceCache(); return null }
                           if (code !in 200..299) { conn.disconnect(); throw RuntimeException("HTTP $code sur /slice") }
-                          val resp = readStreamLimited(conn.inputStream, MAX_JSON_BYTES); conn.disconnect()
+                          val resp = readStreamLimited(conn.inputStream, MAX_JSON_BYTES)
+                          conn.disconnect()
                           val json = JSONObject(resp)
                           val b64 = json.optString("data_b64", "")
-                          if (b64.length > MAX_HEADER_B64_CHARS) throw IllegalArgumentException("Bloc trop volumineux")
+                          if (b64.length > MAX_HEADER_B64_CHARS) {
+                              throw IllegalArgumentException("Bloc /slice trop volumineux")
+                          }
                           return if (b64.isNotEmpty()) Base64.decode(b64, Base64.DEFAULT) else ByteArray(0)
-                      } catch (t: Throwable) { lastErr = t; Thread.sleep(250L * attempt) }
+                      } catch (t: Throwable) {
+                          lastErr = t
+                          Thread.sleep(250L * attempt)
+                      }
                   }
                   netErrorsCount++
                   postRemoteLog("WARN", "Échec /slice offset=$offset : ${lastErr?.message}")
@@ -839,25 +1064,38 @@ jobs:
               }
 
               private fun ensureCachedRafLocked(fileId: String, fileSize: Long, blockSize: Int, ext: String): RandomAccessFile? {
-                  if (fileSize > MAX_CACHE_FILE_BYTES) throw IllegalStateException("Fichier trop volumineux ($fileSize o)")
+                  if (fileSize > MAX_CACHE_FILE_BYTES) {
+                      throw IllegalStateException("Fichier trop volumineux pour le cache mobile ($fileSize o)")
+                  }
                   if (fileId.isNotEmpty() && fileId != cachedFileId) {
                       fetchedBlocks.clear()
                       try { cachedRaf?.close() } catch (_: Exception) {}
-                      cachedRaf = null; cachedWorkFile?.delete(); cachedWorkFile = null
-                      cachedFileId = fileId; cachedFileSize = fileSize; cachedBlockSize = blockSize; cachedPswInfo = null
+                      cachedRaf = null
+                      cachedWorkFile?.delete()
+                      cachedWorkFile = null
+                      cachedFileId = fileId
+                      cachedFileSize = fileSize
+                      cachedBlockSize = blockSize
+                      cachedPswInfo = null
                   }
                   if (cachedWorkFile == null || cachedRaf == null) {
                       val f = File(cacheDir, "grid_cache_${fileId.ifEmpty { "default" }}.$ext")
-                      val raf = RandomAccessFile(f, "rw"); raf.setLength(fileSize)
-                      cachedWorkFile = f; cachedRaf = raf
+                      val raf = RandomAccessFile(f, "rw")
+                      raf.setLength(fileSize)
+                      cachedWorkFile = f
+                      cachedRaf = raf
                   }
                   return cachedRaf
               }
 
-              private fun prepareWorkFileWithBlockCache(fileId: String, fileSize: Long, blockSize: Int,
-                                                         fullFile: Boolean, headerB64: String, ext: String): File? {
+              private fun prepareWorkFileWithBlockCache(
+                  fileId: String, fileSize: Long, blockSize: Int,
+                  fullFile: Boolean, headerB64: String, ext: String
+              ): File? {
                   if (fileSize <= 0L || fileSize > MAX_CACHE_FILE_BYTES) return null
-                  val bSize = maxOf(4096, blockSize); val targetBlocks = ArrayList<Long>()
+                  val bSize = maxOf(4096, blockSize)
+                  val targetBlocks = ArrayList<Long>()
+
                   synchronized(cacheLock) {
                       val raf = ensureCachedRafLocked(fileId, fileSize, bSize, ext) ?: return null
                       if (headerB64.isNotEmpty() && headerB64.length <= MAX_HEADER_B64_CHARS) {
@@ -871,64 +1109,96 @@ jobs:
                       if (needAllBlocks) {
                           for (b in 0 until totalBlocks) if (!fetchedBlocks.contains(b)) targetBlocks.add(b)
                       } else {
-                          val headEnd = minOf(totalBlocks, 2L); val tailStart = maxOf(headEnd, totalBlocks - 2L)
+                          val headEnd = minOf(totalBlocks, 2L)
+                          val tailStart = maxOf(headEnd, totalBlocks - 2L)
                           for (b in 0 until headEnd) if (!fetchedBlocks.contains(b)) targetBlocks.add(b)
                           for (b in tailStart until totalBlocks) if (!fetchedBlocks.contains(b)) targetBlocks.add(b)
                       }
                   }
+
                   for (bIdx in targetBlocks) {
                       if (!isRunning) break
-                      val off = bIdx * bSize.toLong(); val len = minOf(bSize.toLong(), fileSize - off).toInt()
+                      val off = bIdx * bSize.toLong()
+                      val len = minOf(bSize.toLong(), fileSize - off).toInt()
                       val chunk = fetchSliceFromServer(fileId, off, len) ?: return null
                       synchronized(cacheLock) {
                           val raf = ensureCachedRafLocked(fileId, fileSize, bSize, ext) ?: return null
-                          raf.seek(off); raf.write(chunk, 0, minOf(chunk.size, len)); fetchedBlocks.add(bIdx)
+                          raf.seek(off)
+                          raf.write(chunk, 0, minOf(chunk.size, len))
+                          fetchedBlocks.add(bIdx)
                       }
                   }
-                  synchronized(cacheLock) { try { cachedRaf?.fd?.sync() } catch (_: Exception) {} }
+
+                  synchronized(cacheLock) {
+                      try { cachedRaf?.fd?.sync() } catch (_: Exception) {}
+                  }
+
                   synchronized(cacheLock) { return cachedWorkFile }
               }
 
-              private fun testArchivePasswordWithDetail(workFile: File, archiveType: String, password: String): Pair<Boolean, String> {
+              private fun testArchivePasswordWithDetail(
+                  workFile: File, archiveType: String, password: String
+              ): Pair<Boolean, String> {
                   return try {
                       if (archiveType.equals("zip", ignoreCase = true)) {
                           val zipFile = ZipFile(workFile)
                           if (!zipFile.isEncrypted) return Pair(false, "ZIP non chiffré")
                           val targetHeader = zipFile.fileHeaders.firstOrNull { !it.isDirectory }
-                              ?: zipFile.fileHeaders.firstOrNull() ?: return Pair(false, "ZIP sans entrée")
+                              ?: zipFile.fileHeaders.firstOrNull()
+                              ?: return Pair(false, "ZIP sans entrée")
                           zipFile.setPassword(password.toCharArray())
                           zipFile.getInputStream(targetHeader).use { input ->
-                              val buf = ByteArray(4096); val n = input.read(buf)
+                              val buf = ByteArray(4096)
+                              val n = input.read(buf)
                               if (n <= 0) return Pair(false, "ZIP read vide")
                           }
                           Pair(true, "")
                       } else {
                           Archive(workFile, password).use { archive ->
                               val headers = archive.fileHeaders
-                              if (headers.isEmpty()) return Pair(false, "RAR sans headers")
+                              if (headers.isEmpty()) return Pair(false, "RAR sans fileHeaders")
                               val header = headers.firstOrNull { !it.isDirectory } ?: headers.first()
-                              var bytesRead = 0; val limit = 4096
+                              var bytesRead = 0
+                              val limit = 4096
                               val limitedOut = object : OutputStream() {
-                                  override fun write(b: Int) { bytesRead++; if (bytesRead > limit) throw RuntimeException("read limit") }
-                                  override fun write(b: ByteArray, off: Int, len: Int) { bytesRead += len; if (bytesRead > limit) throw RuntimeException("read limit") }
+                                  override fun write(b: Int) {
+                                      bytesRead++
+                                      if (bytesRead > limit) throw RuntimeException("read limit reached")
+                                  }
+                                  override fun write(b: ByteArray, off: Int, len: Int) {
+                                      bytesRead += len
+                                      if (bytesRead > limit) throw RuntimeException("read limit reached")
+                                  }
                               }
-                              try { archive.extractFile(header, limitedOut) } catch (_: RuntimeException) {}
+                              try {
+                                  archive.extractFile(header, limitedOut)
+                              } catch (_: RuntimeException) {
+                              }
                               Pair(true, "")
                           }
                       }
                   } catch (t: Throwable) {
-                      Pair(false, "${t.javaClass.simpleName}: ${t.message ?: "err"}")
+                      Pair(false, "${t.javaClass.simpleName}: ${t.message ?: "erreur inconnue"}")
                   }
               }
 
-              private fun testCandidate(workFile: File?, archiveType: String, formatLabel: String,
-                                          password: String, rar5Info: Rar5PswInfo?): Triple<Boolean, String, String> {
-                  if (archiveType.equals("rar", ignoreCase = true) && formatLabel.equals("RAR5", ignoreCase = true)
-                      && rar5Info != null && rar5Info.pswCheck.isNotEmpty()) {
+              private fun testCandidate(
+                  workFile: File?,
+                  archiveType: String,
+                  formatLabel: String,
+                  password: String,
+                  rar5Info: Rar5PswInfo?
+              ): Triple<Boolean, String, String> {
+                  if (archiveType.equals("rar", ignoreCase = true) &&
+                      formatLabel.equals("RAR5", ignoreCase = true) &&
+                      rar5Info != null && rar5Info.pswCheck.isNotEmpty()
+                  ) {
                       return try {
                           val ok = rar5PswCheckMatches(rar5Info, password)
                           Triple(ok, if (ok) "" else "pswcheck mismatch", "pswcheck")
-                      } catch (t: Throwable) { Triple(false, "${t.javaClass.simpleName}: ${t.message}", "pswcheck-err") }
+                      } catch (t: Throwable) {
+                          Triple(false, "${t.javaClass.simpleName}: ${t.message}", "pswcheck-err")
+                      }
                   }
                   if (workFile == null || !workFile.exists() || workFile.length() == 0L) {
                       return Triple(false, "workFile indisponible", "unavailable")
@@ -939,30 +1209,41 @@ jobs:
 
               private fun httpGetJob(): JSONObject {
                   val conn = (URL("$baseUrl/job").openConnection() as HttpURLConnection).apply {
-                      requestMethod = "GET"; connectTimeout = 5000; readTimeout = 5000
+                      requestMethod = "GET"
+                      connectTimeout = 5000
+                      readTimeout = 5000
                       setRequestProperty("X-Worker-Id", Build.MODEL)
                       setRequestProperty("X-Worker-Version", "v${BuildConfig.VERSION_NAME}#${BuildConfig.VERSION_CODE}")
                       if (forceFullRar5) setRequestProperty("X-Force-Full-Rar5", "1")
                       applyAuthHeader(this)
                   }
-                  val response = readStreamLimited(conn.inputStream, MAX_JSON_BYTES); conn.disconnect()
+                  val response = readStreamLimited(conn.inputStream, MAX_JSON_BYTES)
+                  conn.disconnect()
                   return JSONObject(response)
               }
 
               private fun httpPostResult(jobId: Int, found: Boolean, password: String?, tested: Long, errorDetail: String = "") {
                   val payload = JSONObject().apply {
-                      put("job_id", jobId); put("worker_id", Build.MODEL)
-                      put("found", found); put("password", password ?: JSONObject.NULL)
-                      put("tested", tested); put("error", errorDetail)
-                      put("test_mode", lastTestMode); put("telemetry", buildTelemetryJson())
+                      put("job_id", jobId)
+                      put("worker_id", Build.MODEL)
+                      put("found", found)
+                      put("password", password ?: JSONObject.NULL)
+                      put("tested", tested)
+                      put("error", errorDetail)
+                      put("test_mode", lastTestMode)
+                      put("telemetry", buildTelemetryJson())
                   }.toString()
                   val conn = (URL("$baseUrl/result").openConnection() as HttpURLConnection).apply {
-                      requestMethod = "POST"; connectTimeout = 5000; readTimeout = 5000; doOutput = true
+                      requestMethod = "POST"
+                      connectTimeout = 5000
+                      readTimeout = 5000
+                      doOutput = true
                       setRequestProperty("Content-Type", "application/json")
                       applyAuthHeader(this)
                   }
                   OutputStreamWriter(conn.outputStream).use { it.write(payload) }
-                  conn.inputStream.use { it.readBytes() }; conn.disconnect()
+                  conn.inputStream.use { it.readBytes() }
+                  conn.disconnect()
               }
 
               private fun startWorkerLoop() {
@@ -975,6 +1256,7 @@ jobs:
                               val command = job.optString("command", "run")
                               val seq = job.optInt("command_seq", 0)
                               val cmdKey = "$seq:$command"
+
                               if (command == "check_update") {
                                   if (cmdKey != lastAckedCommandKey) {
                                       lastAckedCommandKey = cmdKey
@@ -986,127 +1268,196 @@ jobs:
                                   }
                                   Thread.sleep(3000); continue
                               }
+
                               if (cmdKey != lastAckedCommandKey && (command == "pause" || command == "stop" || command == "run")) {
                                   lastAckedCommandKey = cmdKey
-                                  postCommandStatus(command, seq, true, "Commande '$command' appliquée")
+                                  postCommandStatus(command, seq, true, "Commande '$command' appliquée (status=$status)")
                               }
+
                               if (status == "probe") {
-                                  val probeId = job.getInt("probe_id"); val pwdProbe = job.getString("password")
+                                  val probeId = job.getInt("probe_id")
+                                  val pwdProbe = job.getString("password")
                                   val archiveType = job.optString("archive_type", "rar")
                                   val formatLabel = job.optString("archive_format", "")
-                                  val fileId = job.optString("file_id", ""); val fileSize = job.optLong("file_size", 0L)
+                                  val fileId = job.optString("file_id", "")
+                                  val fileSize = job.optLong("file_size", 0L)
                                   val blockSize = job.optInt("block_size", 32768)
                                   val fullFile = job.optBoolean("full_file", true)
                                   val headerB64 = job.optString("header_b64", "")
+
                                   currentCandidateText = pwdProbe
-                                  updateStatus("Test #$probeId : '$pwdProbe'")
-                                  var found = false; var detail = ""; var mode = "unavailable"
+                                  updateStatus("Test code #$probeId : '$pwdProbe'")
+
+                                  var found = false
+                                  var detail = ""
+                                  var mode = "unavailable"
                                   try {
                                       val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
                                       val workFile = prepareWorkFileWithBlockCache(fileId, fileSize, blockSize, fullFile, headerB64, ext)
                                       var rar5Info: Rar5PswInfo? = null
                                       if (archiveType.equals("rar", ignoreCase = true) && formatLabel == "RAR5" && workFile != null) {
                                           synchronized(cacheLock) {
-                                              if (cachedPswInfo == null) cachedPswInfo = parseRar5PswInfoFromFile(workFile)
+                                              if (cachedPswInfo == null) {
+                                                  cachedPswInfo = parseRar5PswInfoFromFile(workFile)
+                                              }
                                               rar5Info = cachedPswInfo
                                           }
                                       }
                                       val r = testCandidate(workFile, archiveType, formatLabel, pwdProbe, rar5Info)
                                       found = r.first; detail = r.second; mode = r.third
-                                  } catch (t: Throwable) { detail = "${t.javaClass.simpleName}: ${t.message}" }
+                                  } catch (t: Throwable) {
+                                      detail = "${t.javaClass.simpleName}: ${t.message}"
+                                  }
+
                                   lastTestMode = mode
                                   httpPostProbeResult(probeId, pwdProbe, found, "[$mode] $detail")
-                                  updateStatus("Test #$probeId ('$pwdProbe') [$mode] -> ${if (found) "TROUVÉ" else "NON"}")
+                                  updateStatus("Test code #$probeId ('$pwdProbe') [$mode] -> ${if (found) "TROUVÉ" else "NON TROUVÉ"}")
                                   continue
                               }
+
                               if (status == "paused" || status == "wait_running") {
                                   localProgressPct = 0
-                                  updateStatus(if (status == "paused") "PAUSE (attente serveur)" else "Attente fin des lots...")
+                                  updateStatus(if (status == "paused") "Télécommande : PAUSE (attente serveur)" else "Attente fin des lots actifs...")
                                   Thread.sleep(1500); continue
                               }
+
                               if (status == "stop" || status == "empty") {
                                   val pwd = job.optString("found_password", "")
-                                  updateStatus(if (pwd.isNotEmpty() && pwd != "null") "Terminé — TROUVÉ : $pwd" else "Terminé ($status)")
+                                  updateStatus(
+                                      if (pwd.isNotEmpty() && pwd != "null") "Terminé — PASS TROUVÉ : $pwd"
+                                      else "Terminé ($status)"
+                                  )
                                   Thread.sleep(2500); continue
                               }
+
                               if (status == "ok") {
-                                  val jobId = job.getInt("job_id"); val start = job.getLong("start"); val end = job.getLong("end")
+                                  val jobId = job.getInt("job_id")
+                                  val start = job.getLong("start")
+                                  val end = job.getLong("end")
                                   val span = maxOf(1L, end - start)
                                   val archiveType = job.optString("archive_type", "rar")
                                   val formatLabel = job.optString("archive_format", "")
                                   val alphabet = job.optString("alphabet", "0123456789")
                                   val maxLen = job.optInt("max_len", 4)
-                                  val fileId = job.optString("file_id", ""); val fileSize = job.optLong("file_size", 0L)
+                                  val fileId = job.optString("file_id", "")
+                                  val fileSize = job.optLong("file_size", 0L)
                                   val blockSize = job.optInt("block_size", 32768)
                                   val fullFile = job.optBoolean("full_file", true)
                                   val headerB64 = job.optString("header_b64", "")
-                                  if (fileId != lastFileIdSeen) { forceFullRar5 = false; lastFileIdSeen = fileId }
+
+                                  if (fileId != lastFileIdSeen) {
+                                      forceFullRar5 = false
+                                      lastFileIdSeen = fileId
+                                  }
+
                                   val total = totalSpace(alphabet, maxLen)
                                   val startStr = indexToCandidate(start, alphabet, maxLen) ?: start.toString()
                                   val endStr = indexToCandidate(maxOf(start, end - 1), alphabet, maxLen) ?: end.toString()
                                   currentRangeText = "[$start..$end) '$startStr..$endStr'"
-                                  currentCandidateText = startStr; localProgressPct = 0
-                                  var rar5Info: Rar5PswInfo? = null; var workFile: File? = null
-                                  var effectiveMode = "extract"; var earlyAbort = false
+                                  currentCandidateText = startStr
+                                  localProgressPct = 0
+
+                                  var rar5Info: Rar5PswInfo? = null
+                                  var workFile: File? = null
+                                  var effectiveMode = "extract"
+                                  var earlyAbort = false
+
                                   try {
                                       val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
                                       workFile = prepareWorkFileWithBlockCache(fileId, fileSize, blockSize, fullFile, headerB64, ext)
+
                                       if (archiveType.equals("rar", ignoreCase = true) && formatLabel == "RAR5" && workFile != null) {
                                           synchronized(cacheLock) {
-                                              if (cachedPswInfo == null) cachedPswInfo = parseRar5PswInfoFromFile(workFile)
+                                              if (cachedPswInfo == null) {
+                                                  cachedPswInfo = parseRar5PswInfoFromFile(workFile)
+                                              }
                                               rar5Info = cachedPswInfo
                                           }
-                                          if (rar5Info != null && rar5Info!!.pswCheck.isNotEmpty()) effectiveMode = "pswcheck"
-                                          else if (!forceFullRar5) {
+                                          if (rar5Info != null && rar5Info!!.pswCheck.isNotEmpty()) {
+                                              effectiveMode = "pswcheck"
+                                          } else if (!forceFullRar5) {
                                               forceFullRar5 = true
-                                              postRemoteLog("WARN", "RAR5 pswcheck indisponible — fallback full=True")
+                                              postRemoteLog("WARN", "RAR5 pswcheck indisponible sur cette archive. Fallback force_full_rar5=true.")
                                               httpPostResult(jobId, false, null, 0, "force_full_rar5: redemande full=True")
                                               earlyAbort = true
                                           }
                                       }
                                   } catch (t: Throwable) {
-                                      httpPostResult(jobId, false, null, 0, "préparation: ${t.javaClass.simpleName}")
+                                      httpPostResult(jobId, false, null, 0, "préparation: ${t.javaClass.simpleName}: ${t.message}")
                                       continue
                                   }
+
                                   if (earlyAbort) continue
-                                  updateStatus(String.format(java.util.Locale.US, "Lot #%d [%s] %s", jobId, effectiveMode, currentRangeText))
-                                  var foundPwd: String? = null; var tested = 0L; var errDetail = ""
+
+                                  updateStatus(
+                                      String.format(
+                                          java.util.Locale.US,
+                                          "Lot #%d [%s] %s | test:'%s'",
+                                          jobId, effectiveMode, currentRangeText, currentCandidateText
+                                      )
+                                  )
+
+                                  var foundPwd: String? = null
+                                  var tested = 0L
+                                  var errDetail = ""
                                   val batchStartNs = System.nanoTime()
+
                                   try {
                                       if (workFile != null && workFile.exists() && workFile.length() > 0L) {
                                           for (idx in start until end) {
                                               if (!isRunning) break
                                               val cand = indexToCandidate(idx, alphabet, maxLen) ?: break
-                                              currentCandidateText = cand; tested++
+                                              currentCandidateText = cand
+                                              tested++
+
                                               val locPct = ((tested.toDouble() / span.toDouble()) * 100.0).toInt().coerceIn(0, 100)
                                               if (locPct != localProgressPct || tested == 1L) {
                                                   localProgressPct = locPct
-                                                  val gPermille = if (total > 0L) (((idx + 1).toDouble() / total.toDouble()) * 1000.0).toInt().coerceIn(0, 1000) else 0
+                                                  val gPermille = if (total > 0L)
+                                                      (((idx + 1).toDouble() / total.toDouble()) * 1000.0).toInt().coerceIn(0, 1000)
+                                                  else 0
                                                   globalProgressPermille = gPermille
                                                   updateStatus(String.format(java.util.Locale.US, "Lot #%d (%d%%) '%s'", jobId, locPct, cand))
                                               }
+
                                               val (isMatch, stepDetail, _) = testCandidate(workFile, archiveType, formatLabel, cand, rar5Info)
-                                              if (isMatch) { foundPwd = cand; break }
-                                              else if (stepDetail.isNotEmpty() && errDetail.isEmpty()) errDetail = stepDetail
+                                              if (isMatch) {
+                                                  foundPwd = cand
+                                                  break
+                                              } else if (stepDetail.isNotEmpty() && errDetail.isEmpty()) {
+                                                  errDetail = stepDetail
+                                              }
                                           }
-                                      } else errDetail = "cache indisponible"
-                                  } catch (t: Throwable) { errDetail = "${t.javaClass.simpleName}: ${t.message}" }
+                                      } else {
+                                          errDetail = "cache/parcelle indisponible"
+                                      }
+                                  } catch (t: Throwable) {
+                                      errDetail = "${t.javaClass.simpleName}: ${t.message}"
+                                  }
+
                                   val elapsedSec = ((System.nanoTime() - batchStartNs) / 1_000_000_000.0).coerceAtLeast(0.01)
-                                  speedWps = tested / elapsedSec; localProgressPct = 100
-                                  val endGlobPermille = if (total > 0L) ((end.toDouble() / total.toDouble()) * 1000.0).toInt().coerceIn(0, 1000) else 0
+                                  speedWps = tested / elapsedSec
+                                  localProgressPct = 100
+                                  val endGlobPermille = if (total > 0L)
+                                      ((end.toDouble() / total.toDouble()) * 1000.0).toInt().coerceIn(0, 1000) else 0
                                   globalProgressPermille = endGlobPermille
+
                                   lastTestMode = effectiveMode
                                   httpPostResult(jobId, foundPwd != null, foundPwd, tested, errDetail)
                                   batchesDone++
-                                  updateStatus(String.format(java.util.Locale.US, "Lots:%d [%s] | Glob:%.1f%% | %.0f e/s | '%s'",
-                                      batchesDone, effectiveMode, endGlobPermille / 10.0, speedWps, currentCandidateText) +
-                                      (foundPwd?.let { " | TROUVÉ:$it" } ?: ""))
+                                  updateStatus(
+                                      String.format(
+                                          java.util.Locale.US,
+                                          "Lots:%d [%s] | Glob:%.1f%% | %.0f e/s | '%s'",
+                                          batchesDone, effectiveMode, endGlobPermille / 10.0, speedWps, currentCandidateText
+                                      ) + (foundPwd?.let { " | TROUVÉ:$it" } ?: "")
+                                  )
                               }
                           } catch (t: Throwable) {
                               netErrorsCount++
                               val errStr = "${t.javaClass.simpleName}: ${t.message}"
                               updateStatus("Erreur (#$netErrorsCount) : $errStr")
-                              postRemoteLog("ERROR", "Boucle: $errStr")
+                              postRemoteLog("ERROR", "Boucle worker: $errStr")
                               try { Thread.sleep(2000) } catch (_: InterruptedException) {}
                           }
                       }
@@ -1137,6 +1488,7 @@ jobs:
           import java.util.Locale
 
           class MainActivity : AppCompatActivity() {
+
               private val uiHandler = Handler(Looper.getMainLooper())
               private lateinit var tvStatus: TextView
               private lateinit var tvLocalLabel: TextView
@@ -1148,8 +1500,11 @@ jobs:
               private lateinit var swKeepScreenOn: SwitchCompat
 
               private fun applyKeepScreenOnFlag(enabled: Boolean) {
-                  if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                  else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  if (enabled) {
+                      window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  } else {
+                      window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  }
               }
 
               private val statusRefresher = object : Runnable {
@@ -1160,21 +1515,35 @@ jobs:
                           swKeepScreenOn.isChecked = WorkerService.keepScreenOnEnabled
                           applyKeepScreenOnFlag(WorkerService.keepScreenOnEnabled)
                       }
+
                       val loc = WorkerService.localProgressPct
                       pbLocal.progress = loc
-                      tvLocalLabel.text = "Progression locale : $loc% | ${WorkerService.currentRangeText}"
+                      tvLocalLabel.text = "Progression locale du lot : $loc% | ${WorkerService.currentRangeText}"
+
                       val gPermille = WorkerService.globalProgressPermille
                       pbGlobal.progress = gPermille
-                      tvGlobalLabel.text = String.format(Locale.US, "Globale : %.1f%% | '%s'",
-                          gPermille / 10.0, WorkerService.currentCandidateText)
+                      tvGlobalLabel.text = String.format(
+                          Locale.US,
+                          "Progression globale : %.1f%% | Code : '%s'",
+                          gPermille / 10.0,
+                          WorkerService.currentCandidateText
+                      )
+
                       val tempStr = if (WorkerService.tempCelsius >= 0f)
                           String.format(Locale.US, "%.1f°C", WorkerService.tempCelsius) else "--°C"
                       val batStr = if (WorkerService.batteryPct >= 0)
                           "${WorkerService.batteryPct}%${if (WorkerService.isCharging) "⚡" else ""}" else "--%"
-                      tvTelemetry.text = String.format(Locale.US,
-                          "Vitesse: %.0f e/s | Bat: %s | Temp: %s | Mode: %s | Err: %d",
-                          WorkerService.speedWps, batStr, tempStr,
-                          WorkerService.lastTestMode, WorkerService.netErrorsCount)
+
+                      tvTelemetry.text = String.format(
+                          Locale.US,
+                          "Vitesse : %.0f e/s | Bat : %s | Temp : %s | Mode : %s | ErrRes : %d",
+                          WorkerService.speedWps,
+                          batStr,
+                          tempStr,
+                          WorkerService.lastTestMode,
+                          WorkerService.netErrorsCount
+                      )
+
                       uiHandler.postDelayed(this, 500)
                   }
               }
@@ -1182,11 +1551,19 @@ jobs:
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   setContentView(R.layout.activity_main)
+
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                          ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                          != PackageManager.PERMISSION_GRANTED
+                      ) {
+                          ActivityCompat.requestPermissions(
+                              this,
+                              arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                              101
+                          )
                       }
                   }
+
                   val tvVersion = findViewById<TextView>(R.id.tvVersion)
                   val etUrl = findViewById<EditText>(R.id.etServerUrl)
                   val etToken = findViewById<EditText>(R.id.etAuthToken)
@@ -1199,40 +1576,53 @@ jobs:
                   pbLocal = findViewById(R.id.pbLocal)
                   pbGlobal = findViewById(R.id.pbGlobal)
                   tvStatus = findViewById(R.id.tvStatus)
-                  tvVersion.text = "Version : v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})"
+
+                  tvVersion.text = "Version installée : v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})"
                   swKeepScreenOn.isChecked = WorkerService.keepScreenOnEnabled
                   applyKeepScreenOnFlag(WorkerService.keepScreenOnEnabled)
+
                   fun startServiceWorker() {
+                      val baseUrl = etUrl.text.toString().trim().trimEnd('/')
+                      val tokenVal = etToken.text.toString().trim()
                       val intent = Intent(this, WorkerService::class.java).apply {
                           action = WorkerService.ACTION_START
-                          putExtra(WorkerService.EXTRA_BASE_URL, etUrl.text.toString().trim().trimEnd('/'))
-                          putExtra(WorkerService.EXTRA_AUTH_TOKEN, etToken.text.toString().trim())
+                          putExtra(WorkerService.EXTRA_BASE_URL, baseUrl)
+                          putExtra(WorkerService.EXTRA_AUTH_TOKEN, tokenVal)
                           putExtra(WorkerService.EXTRA_KEEP_SCREEN_ON, swKeepScreenOn.isChecked)
                       }
                       ContextCompat.startForegroundService(this, intent)
                   }
+
                   fun stopServiceWorker() {
                       val intent = Intent(this, WorkerService::class.java).apply {
                           action = WorkerService.ACTION_STOP
                       }
                       startService(intent)
                   }
+
                   swKeepScreenOn.setOnCheckedChangeListener { _, isChecked ->
                       WorkerService.keepScreenOnEnabled = isChecked
                       applyKeepScreenOnFlag(isChecked)
-                      if (WorkerService.isRunning) startServiceWorker()
+                      if (WorkerService.isRunning) {
+                          startServiceWorker()
+                      }
                   }
+
                   btnToggle.setOnClickListener {
                       if (!WorkerService.isRunning) startServiceWorker() else stopServiceWorker()
                   }
+
                   btnCheckUpdate.setOnClickListener {
+                      val baseUrl = etUrl.text.toString().trim().trimEnd('/')
+                      val tokenVal = etToken.text.toString().trim()
                       val intent = Intent(this, WorkerService::class.java).apply {
                           action = WorkerService.ACTION_CHECK_UPDATE
-                          putExtra(WorkerService.EXTRA_BASE_URL, etUrl.text.toString().trim().trimEnd('/'))
-                          putExtra(WorkerService.EXTRA_AUTH_TOKEN, etToken.text.toString().trim())
+                          putExtra(WorkerService.EXTRA_BASE_URL, baseUrl)
+                          putExtra(WorkerService.EXTRA_AUTH_TOKEN, tokenVal)
                       }
                       ContextCompat.startForegroundService(this, intent)
                   }
+
                   startServiceWorker()
                   uiHandler.post(statusRefresher)
               }
@@ -1249,11 +1639,15 @@ jobs:
           mkdir -p apk-build
           if [ -n "${{ secrets.KEYSTORE_B64 }}" ]; then
             echo "${{ secrets.KEYSTORE_B64 }}" | base64 -d > apk-build/keystore.jks
-            echo "Keystore restauré."
+            echo "Keystore restauré depuis les secrets GitHub."
           else
-            keytool -genkeypair -v -keystore apk-build/keystore.jks -alias gridworker \
-              -storepass gridworker2024 -keypass gridworker2024 -keyalg RSA -keysize 2048 \
-              -validity 10000 -dname "CN=GridWorker PoC, OU=Dev, O=MobileGrid, C=DZ"
+            keytool -genkeypair -v \
+              -keystore apk-build/keystore.jks \
+              -alias gridworker \
+              -storepass gridworker2024 \
+              -keypass gridworker2024 \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=GridWorker PoC, OU=Dev, O=MobileGrid, L=Alger, C=DZ"
           fi
           echo "KEYSTORE_PATH=$PWD/apk-build/keystore.jks" >> $GITHUB_ENV
           if [ -n "${{ secrets.KEYSTORE_PASSWORD }}" ]; then
@@ -1274,7 +1668,7 @@ jobs:
           gradle wrapper --gradle-version 8.7 --no-daemon
           ./gradlew assembleRelease --no-daemon
 
-      - name: Prepare release assets
+      - name: Prepare release assets (APK direct, no zip)
         run: |
           mkdir -p release-assets
           cp apk-build/app/build/outputs/apk/release/app-release.apk release-assets/grid-worker.apk
@@ -1290,7 +1684,7 @@ jobs:
           }
           EOF
 
-      - name: Publish GitHub Release
+      - name: Publish or update GitHub Release (worker-latest)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: worker-latest
