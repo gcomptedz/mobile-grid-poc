@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 env:
-  APP_VERSION_CODE: 8
-  APP_VERSION_NAME: "0.8-poc"
+  APP_VERSION_CODE: 9
+  APP_VERSION_NAME: "0.9-poc"
 
 jobs:
   build:
@@ -352,6 +352,7 @@ jobs:
           import java.io.InputStreamReader
           import java.io.OutputStream
           import java.io.OutputStreamWriter
+          import java.io.RandomAccessFile
           import java.net.HttpURLConnection
           import java.net.URL
           import java.util.zip.ZipInputStream
@@ -406,6 +407,13 @@ jobs:
               private var baseUrl: String = "http://192.168.100.14:8000"
               private var lastAckedCommandKey: String = ""
 
+              // Cache par blocs en mémoire/disque pour le fichier courant
+              private var cachedFileId: String = ""
+              private var cachedFileSize: Long = 0L
+              private var cachedBlockSize: Int = 32768
+              private var cachedWorkFile: File? = null
+              private val fetchedBlocks = HashSet<Long>()
+
               private val githubVersionUrl =
                   "https://github.com/gcomptedz/mobile-grid-poc/releases/download/worker-latest/version.json"
 
@@ -458,7 +466,18 @@ jobs:
               private fun stopWorker() {
                   isRunning = false
                   releaseLocks()
+                  clearSliceCache()
                   updateStatus("État : arrêté")
+              }
+
+              private fun clearSliceCache() {
+                  synchronized(fetchedBlocks) {
+                      fetchedBlocks.clear()
+                      cachedFileId = ""
+                      cachedFileSize = 0L
+                      cachedWorkFile?.delete()
+                      cachedWorkFile = null
+                  }
               }
 
               private fun refreshBatteryTelemetry() {
@@ -723,13 +742,129 @@ jobs:
                   return null
               }
 
-              private fun writeHeaderSlice(jobId: Int, headerB64: String, ext: String): File {
-                  val chunkFile = File(cacheDir, "chunk_$jobId.$ext")
-                  val bytes = Base64.decode(headerB64, Base64.DEFAULT)
-                  FileOutputStream(chunkFile).use { out ->
-                      out.write(bytes)
+              private fun fetchSliceFromServer(fileId: String, offset: Long, length: Int): ByteArray? {
+                  var lastErr: Exception? = null
+                  for (attempt in 1..3) {
+                      try {
+                          val urlStr = "$baseUrl/slice?file_id=$fileId&offset=$offset&length=$length"
+                          val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                              requestMethod = "GET"
+                              connectTimeout = 5000
+                              readTimeout = 8000
+                              setRequestProperty("X-Worker-Id", Build.MODEL)
+                          }
+                          val code = conn.responseCode
+                          if (code == 409) {
+                              conn.disconnect()
+                              clearSliceCache()
+                              return null
+                          }
+                          if (code !in 200..299) {
+                              conn.disconnect()
+                              throw RuntimeException("HTTP $code sur /slice")
+                          }
+                          val resp = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                          conn.disconnect()
+                          val json = JSONObject(resp)
+                          val b64 = json.optString("data_b64", "")
+                          return if (b64.isNotEmpty()) Base64.decode(b64, Base64.DEFAULT) else ByteArray(0)
+                      } catch (e: Exception) {
+                          lastErr = e
+                          Thread.sleep(250L * attempt)
+                      }
                   }
-                  return chunkFile
+                  netErrorsCount++
+                  postRemoteLog("WARN", "Échec /slice offset=$offset len=$length : ${lastErr?.message}")
+                  return null
+              }
+
+              private fun prepareWorkFileWithBlockCache(
+                  jobId: Int,
+                  fileId: String,
+                  fileSize: Long,
+                  blockSize: Int,
+                  fullFile: Boolean,
+                  headerB64: String,
+                  ext: String
+              ): File? {
+                  if (fileSize <= 0L) return null
+                  val bSize = maxOf(4096, blockSize)
+
+                  synchronized(fetchedBlocks) {
+                      if (fileId.isNotEmpty() && fileId != cachedFileId) {
+                          fetchedBlocks.clear()
+                          cachedWorkFile?.delete()
+                          cachedWorkFile = null
+                          cachedFileId = fileId
+                          cachedFileSize = fileSize
+                          cachedBlockSize = bSize
+                      }
+
+                      if (cachedWorkFile == null) {
+                          val f = File(cacheDir, "grid_cache_${fileId.ifEmpty { "default" }}.$ext")
+                          RandomAccessFile(f, "rw").use { raf ->
+                              raf.setLength(fileSize)
+                          }
+                          cachedWorkFile = f
+                      }
+
+                      if (headerB64.isNotEmpty()) {
+                          val initBytes = Base64.decode(headerB64, Base64.DEFAULT)
+                          RandomAccessFile(cachedWorkFile, "rw").use { raf ->
+                              raf.seek(0L)
+                              raf.write(initBytes)
+                          }
+                          val coveredBlocks = (initBytes.size.toLong() + bSize - 1L) / bSize
+                          for (b in 0 until coveredBlocks) {
+                              fetchedBlocks.add(b)
+                          }
+                      }
+                  }
+
+                  val workFile = cachedWorkFile ?: return null
+                  val needAllBlocks = fullFile || (fileSize <= 262144L)
+                  val totalBlocks = (fileSize + bSize - 1L) / bSize
+                  val targetBlocks = ArrayList<Long>()
+
+                  if (needAllBlocks) {
+                      for (b in 0 until totalBlocks) {
+                          synchronized(fetchedBlocks) {
+                              if (!fetchedBlocks.contains(b)) targetBlocks.add(b)
+                          }
+                      }
+                  } else {
+                      // Charge les premiers blocs + les derniers blocs (ex. central directory ZIP / headers finaux)
+                      val headEnd = minOf(totalBlocks, 2L)
+                      val tailStart = maxOf(headEnd, totalBlocks - 2L)
+                      for (b in 0 until headEnd) {
+                          synchronized(fetchedBlocks) { if (!fetchedBlocks.contains(b)) targetBlocks.add(b) }
+                      }
+                      for (b in tailStart until totalBlocks) {
+                          synchronized(fetchedBlocks) { if (!fetchedBlocks.contains(b)) targetBlocks.add(b) }
+                      }
+                  }
+
+                  for (bIdx in targetBlocks) {
+                      if (!isRunning) break
+                      val off = bIdx * bSize.toLong()
+                      val len = minOf(bSize.toLong(), fileSize - off).toInt()
+                      val chunk = fetchSliceFromServer(fileId, off, len) ?: return null
+                      synchronized(fetchedBlocks) {
+                          RandomAccessFile(workFile, "rw").use { raf ->
+                              raf.seek(off)
+                              raf.write(chunk, 0, minOf(chunk.size, len))
+                          }
+                          fetchedBlocks.add(bIdx)
+                      }
+                  }
+
+                  val perJobCopy = File(cacheDir, "chunk_${jobId}_${fetchedBlocks.size}.$ext")
+                  FileInputStream(workFile).use { inp ->
+                      FileOutputStream(perJobCopy).use { out ->
+                          inp.copyTo(out)
+                      }
+                  }
+                  return perJobCopy
               }
 
               private fun testArchivePassword(chunkFile: File, archiveType: String, password: String): Boolean {
@@ -864,6 +999,10 @@ jobs:
                                   val archiveType = job.optString("archive_type", "rar")
                                   val alphabet = job.optString("alphabet", "0123456789")
                                   val maxLen = job.optInt("max_len", 4)
+                                  val fileId = job.optString("file_id", "")
+                                  val fileSize = job.optLong("file_size", 0L)
+                                  val blockSize = job.optInt("block_size", 32768)
+                                  val fullFile = job.optBoolean("full_file", true)
                                   val headerB64 = job.optString("header_b64", "")
                                   val total = totalSpace(alphabet, maxLen)
 
@@ -890,9 +1029,18 @@ jobs:
                                   )
 
                                   try {
-                                      if (headerB64.isNotEmpty()) {
-                                          val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
-                                          chunkFile = writeHeaderSlice(jobId, headerB64, ext)
+                                      val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
+                                      chunkFile = prepareWorkFileWithBlockCache(
+                                          jobId = jobId,
+                                          fileId = fileId,
+                                          fileSize = fileSize,
+                                          blockSize = blockSize,
+                                          fullFile = fullFile,
+                                          headerB64 = headerB64,
+                                          ext = ext
+                                      )
+
+                                      if (chunkFile != null && chunkFile.exists() && chunkFile.length() > 0L) {
                                           for (idx in start until end) {
                                               if (!isRunning) break
                                               val cand = indexToCandidate(idx, alphabet, maxLen) ?: break
@@ -923,7 +1071,7 @@ jobs:
                                               }
                                           }
                                       } else {
-                                          errDetail = "header_b64 vide"
+                                          errDetail = "cache/parcelle indisponible"
                                       }
                                   } catch (e: Exception) {
                                       errDetail = "${e.javaClass.simpleName}: ${e.message}"
