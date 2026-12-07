@@ -5,6 +5,9 @@ on:
   push:
     branches: [ "main" ]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -43,7 +46,6 @@ jobs:
           import struct, zlib, math, os
 
           def make_png(size):
-              # Fond bleu nuit #0F172A, anneau cyan #00E5FF et éclair/croix centrale dorée #FFC107
               rows = []
               cx = cy = (size - 1) / 2.0
               r_outer = size * 0.44
@@ -54,7 +56,6 @@ jobs:
                       dx = x - cx
                       dy = y - cy
                       dist = math.hypot(dx, dy)
-                      # Barre diagonale éclair
                       on_bolt = abs(dx + dy * 0.45) < (size * 0.08) and abs(dy) < (size * 0.28)
                       if on_bolt:
                           r, g, b, a = 255, 193, 7, 255
@@ -135,8 +136,8 @@ jobs:
                   applicationId "com.mobilegrid.worker"
                   minSdk 24
                   targetSdk 34
-                  versionCode 3
-                  versionName "0.3-poc"
+                  versionCode 5
+                  versionName "0.5-poc"
               }
 
               buildFeatures {
@@ -161,6 +162,7 @@ jobs:
           dependencies {
               implementation 'androidx.appcompat:appcompat:1.6.1'
               implementation 'com.github.junrar:junrar:7.5.5'
+              implementation 'net.lingala.zip4j:zip4j:2.11.5'
           }
           EOF
 
@@ -278,15 +280,20 @@ jobs:
           import androidx.core.content.FileProvider
           import com.github.junrar.Archive
           import com.github.junrar.exception.RarException
+          import net.lingala.zip4j.ZipFile
+          import net.lingala.zip4j.exception.ZipException
           import org.json.JSONObject
+          import java.io.BufferedInputStream
           import java.io.BufferedReader
           import java.io.File
+          import java.io.FileInputStream
           import java.io.FileOutputStream
           import java.io.InputStreamReader
           import java.io.OutputStream
           import java.io.OutputStreamWriter
           import java.net.HttpURLConnection
           import java.net.URL
+          import java.util.zip.ZipInputStream
           import kotlin.concurrent.thread
 
           class MainActivity : AppCompatActivity() {
@@ -294,6 +301,10 @@ jobs:
               @Volatile
               private var running = false
               private var wakeLock: PowerManager.WakeLock? = null
+
+              // Remplace OWNER/REPO par ton dépôt GitHub réel
+              private val githubVersionUrl =
+                  "https://github.com/OWNER/REPO/releases/download/worker-latest/version.json"
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -331,16 +342,11 @@ jobs:
                   }
 
                   btnCheckUpdate.setOnClickListener {
-                      val baseUrl = etUrl.text.toString().trim().trimEnd('/')
-                      if (baseUrl.isEmpty()) {
-                          tvStatus.text = "État : URL invalide"
-                          return@setOnClickListener
-                      }
-                      tvStatus.text = "Vérification de mise à jour..."
+                      tvStatus.text = "Vérification MAJ GitHub (.zip)..."
                       thread(start = true) {
                           val wasRunning = running
                           running = false
-                          val updated = checkAndInstallUpdate(baseUrl, tvStatus, verbose = true)
+                          val updated = checkAndInstallZipUpdate(tvStatus, verbose = true)
                           if (!updated && wasRunning) {
                               running = true
                           }
@@ -376,12 +382,46 @@ jobs:
                   return total
               }
 
-              private fun checkAndInstallUpdate(baseUrl: String, tvStatus: TextView, verbose: Boolean = false): Boolean {
+              private fun unzipApk(zipFile: File, outApkFile: File): Boolean {
+                  val canonicalCache = cacheDir.canonicalPath
+                  ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+                      var entry = zis.nextEntry
+                      while (entry != null) {
+                          val name = entry.name ?: ""
+                          if (!entry.isDirectory && name.lowercase().endsWith(".apk")) {
+                              val targetCanonical = outApkFile.canonicalPath
+                              if (!targetCanonical.startsWith(canonicalCache + File.separator)) {
+                                  throw SecurityException("Chemin d'extraction invalide")
+                              }
+                              FileOutputStream(outApkFile).use { out ->
+                                  zis.copyTo(out)
+                              }
+                              zis.closeEntry()
+                              return outApkFile.exists() && outApkFile.length() > 0L
+                          }
+                          zis.closeEntry()
+                          entry = zis.nextEntry
+                      }
+                  }
+                  return false
+              }
+
+              private fun checkAndInstallZipUpdate(tvStatus: TextView, verbose: Boolean = false): Boolean {
                   return try {
-                      val conn = (URL("$baseUrl/version").openConnection() as HttpURLConnection).apply {
+                      if (githubVersionUrl.contains("OWNER/REPO")) {
+                          if (verbose) {
+                              runOnUiThread {
+                                  tvStatus.text = "Configure OWNER/REPO dans MainActivity.kt"
+                              }
+                          }
+                          return false
+                      }
+
+                      val conn = (URL(githubVersionUrl).openConnection() as HttpURLConnection).apply {
                           requestMethod = "GET"
-                          connectTimeout = 4000
-                          readTimeout = 4000
+                          connectTimeout = 6000
+                          readTimeout = 6000
+                          setRequestProperty("User-Agent", "MobileGridWorker/${BuildConfig.VERSION_CODE}")
                       }
                       val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                       conn.disconnect()
@@ -389,29 +429,47 @@ jobs:
                       val json = JSONObject(body)
                       val remoteCode = json.optInt("version_code", BuildConfig.VERSION_CODE)
                       val remoteName = json.optString("version_name", "")
-                      val apkAvailable = json.optBoolean("apk_available", false)
-                      val apkUrl = json.optString("apk_url", "$baseUrl/apk")
+                      val zipUrl = json.optString("zip_url", "")
 
-                      if (remoteCode > BuildConfig.VERSION_CODE && apkAvailable) {
+                      if (remoteCode > BuildConfig.VERSION_CODE && zipUrl.isNotEmpty()) {
                           runOnUiThread {
-                              tvStatus.text = "MAJ v$remoteName (#$remoteCode) trouvée, téléchargement..."
+                              tvStatus.text = "MAJ v$remoteName (#$remoteCode) : téléchargement .zip..."
                           }
-                          val apkFile = File(cacheDir, "update.apk")
-                          val dlConn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                          val zipFile = File(cacheDir, "update.zip")
+                          val dlConn = (URL(zipUrl).openConnection() as HttpURLConnection).apply {
+                              instanceFollowRedirects = true
                               connectTimeout = 10000
-                              readTimeout = 25000
+                              readTimeout = 30000
+                              setRequestProperty("User-Agent", "MobileGridWorker/${BuildConfig.VERSION_CODE}")
                           }
                           dlConn.inputStream.use { input ->
-                              FileOutputStream(apkFile).use { out ->
+                              FileOutputStream(zipFile).use { out ->
                                   input.copyTo(out)
                               }
                           }
                           dlConn.disconnect()
 
+                          runOnUiThread {
+                              tvStatus.text = "Décompression du .zip et extraction APK..."
+                          }
+                          val extractedApk = File(cacheDir, "extracted_update.apk")
+                          val extractedOk = try {
+                              unzipApk(zipFile, extractedApk)
+                          } finally {
+                              zipFile.delete()
+                          }
+
+                          if (!extractedOk) {
+                              runOnUiThread {
+                                  tvStatus.text = "Erreur : aucun .apk trouvé dans le .zip"
+                              }
+                              return false
+                          }
+
                           val uri: Uri = FileProvider.getUriForFile(
                               this,
                               "${BuildConfig.APPLICATION_ID}.fileprovider",
-                              apkFile
+                              extractedApk
                           )
                           val intent = Intent(Intent.ACTION_VIEW).apply {
                               setDataAndType(uri, "application/vnd.android.package-archive")
@@ -426,7 +484,7 @@ jobs:
                       } else {
                           if (verbose) {
                               runOnUiThread {
-                                  tvStatus.text = "Aucune MAJ (serveur=#$remoteCode, apk=$apkAvailable)"
+                                  tvStatus.text = "Aucune MAJ en ligne (distant=#$remoteCode)"
                               }
                           }
                           false
@@ -434,7 +492,7 @@ jobs:
                   } catch (e: Exception) {
                       if (verbose) {
                           runOnUiThread {
-                              tvStatus.text = "Erreur MAJ : ${e.message}"
+                              tvStatus.text = "Erreur MAJ GitHub : ${e.message}"
                           }
                       }
                       false
@@ -462,8 +520,8 @@ jobs:
                   return null
               }
 
-              private fun writeHeaderSlice(jobId: Int, headerB64: String): File {
-                  val chunkFile = File(cacheDir, "chunk_$jobId.rar")
+              private fun writeHeaderSlice(jobId: Int, headerB64: String, ext: String): File {
+                  val chunkFile = File(cacheDir, "chunk_$jobId.$ext")
                   val bytes = Base64.decode(headerB64, Base64.DEFAULT)
                   FileOutputStream(chunkFile).use { out ->
                       out.write(bytes)
@@ -471,21 +529,35 @@ jobs:
                   return chunkFile
               }
 
-              private fun testRarPassword(chunkFile: File, password: String): Boolean {
+              private fun testArchivePassword(chunkFile: File, archiveType: String, password: String): Boolean {
                   return try {
-                      Archive(chunkFile, password).use { archive ->
-                          if (archive.isEncrypted) {
-                              val header = archive.fileHeaders.firstOrNull() ?: return false
-                              val dummyOut = object : OutputStream() {
-                                  override fun write(b: Int) {}
+                      if (archiveType.equals("zip", ignoreCase = true)) {
+                          val zipFile = ZipFile(chunkFile)
+                          if (!zipFile.isEncrypted) return true
+                          val firstHeader = zipFile.fileHeaders.firstOrNull() ?: return false
+                          zipFile.setPassword(password.toCharArray())
+                          zipFile.getInputStream(firstHeader).use { input ->
+                              val buf = ByteArray(256)
+                              input.read(buf)
+                          }
+                          true
+                      } else {
+                          Archive(chunkFile, password).use { archive ->
+                              if (archive.isEncrypted) {
+                                  val header = archive.fileHeaders.firstOrNull() ?: return false
+                                  val dummyOut = object : OutputStream() {
+                                      override fun write(b: Int) {}
+                                  }
+                                  archive.extractFile(header, dummyOut)
+                                  true
+                              } else {
+                                  true
                               }
-                              archive.extractFile(header, dummyOut)
-                              true
-                          } else {
-                              true
                           }
                       }
                   } catch (_: RarException) {
+                      false
+                  } catch (_: ZipException) {
                       false
                   } catch (_: Exception) {
                       false
@@ -527,7 +599,7 @@ jobs:
 
               private fun startLoop(baseUrl: String, tvStatus: TextView, btnToggle: Button) {
                   thread(start = true) {
-                      if (checkAndInstallUpdate(baseUrl, tvStatus, verbose = false)) {
+                      if (checkAndInstallZipUpdate(tvStatus, verbose = false)) {
                           running = false
                           runOnUiThread {
                               btnToggle.text = "Démarrer le worker"
@@ -564,6 +636,7 @@ jobs:
                                   val jobId = job.getInt("job_id")
                                   val start = job.getLong("start")
                                   val end = job.getLong("end")
+                                  val archiveType = job.optString("archive_type", "rar")
                                   val alphabet = job.optString("alphabet", "0123456789")
                                   val maxLen = job.optInt("max_len", 4)
                                   val fullFile = job.optBoolean("full_file", false)
@@ -579,21 +652,23 @@ jobs:
                                   runOnUiThread {
                                       tvStatus.text = String.format(
                                           java.util.Locale.US,
-                                          "Lot #%d (%.1f%%) [%s]...",
+                                          "Lot #%d (%.1f%%) [%s/%s]...",
                                           jobId,
                                           pct,
+                                          archiveType.uppercase(),
                                           modeTag
                                       )
                                   }
 
                                   try {
                                       if (headerB64.isNotEmpty()) {
-                                          chunkFile = writeHeaderSlice(jobId, headerB64)
+                                          val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
+                                          chunkFile = writeHeaderSlice(jobId, headerB64, ext)
                                           for (idx in start until end) {
                                               if (!running) break
                                               val cand = indexToCandidate(idx, alphabet, maxLen) ?: break
                                               tested++
-                                              if (testRarPassword(chunkFile, cand)) {
+                                              if (testArchivePassword(chunkFile, archiveType, cand)) {
                                                   foundPwd = cand
                                                   break
                                               }
@@ -635,6 +710,29 @@ jobs:
           cd apk-build
           gradle wrapper --gradle-version 8.7 --no-daemon
           ./gradlew assembleDebug --no-daemon
+
+      - name: Package APK into zip and prepare release metadata
+        run: |
+          mkdir -p release-assets
+          zip -j release-assets/grid-worker-update.zip apk-build/app/build/outputs/apk/debug/app-debug.apk
+          cat << EOF > release-assets/version.json
+          {
+            "version_code": 5,
+            "version_name": "0.5-poc",
+            "zip_url": "https://github.com/${{ github.repository }}/releases/download/worker-latest/grid-worker-update.zip"
+          }
+          EOF
+
+      - name: Publish or update GitHub Release (worker-latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: worker-latest
+          name: Mobile Grid Worker Latest
+          files: |
+            release-assets/grid-worker-update.zip
+            release-assets/version.json
+          draft: false
+          prerelease: false
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
