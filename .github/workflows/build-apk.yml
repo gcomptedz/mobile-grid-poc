@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 env:
-  APP_VERSION_CODE: 11
-  APP_VERSION_NAME: "0.11-poc"
+  APP_VERSION_CODE: 12
+  APP_VERSION_NAME: "0.12-poc"
 
 jobs:
   build:
@@ -246,6 +246,14 @@ jobs:
                   android:inputType="textUri"
                   android:text="http://192.168.100.14:8000" />
 
+              <EditText
+                  android:id="@+id/etAuthToken"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="6dp"
+                  android:hint="Token optionnel (si GRID_AUTH_TOKEN actif)"
+                  android:inputType="textPassword" />
+
               <androidx.appcompat.widget.SwitchCompat
                   android:id="@+id/swKeepScreenOn"
                   android:layout_width="match_parent"
@@ -348,7 +356,6 @@ jobs:
           import androidx.core.app.NotificationCompat
           import androidx.core.content.FileProvider
           import com.github.junrar.Archive
-          import com.github.junrar.ArchiveOptions
           import net.lingala.zip4j.ZipFile
           import org.json.JSONObject
           import java.io.BufferedInputStream
@@ -372,6 +379,7 @@ jobs:
                   const val ACTION_STOP = "com.mobilegrid.worker.STOP"
                   const val ACTION_CHECK_UPDATE = "com.mobilegrid.worker.CHECK_UPDATE"
                   const val EXTRA_BASE_URL = "base_url"
+                  const val EXTRA_AUTH_TOKEN = "auth_token"
                   const val EXTRA_KEEP_SCREEN_ON = "keep_screen_on"
                   const val CHANNEL_ID = "grid_worker_channel"
                   const val NOTIF_ID = 1001
@@ -416,12 +424,15 @@ jobs:
               private var wakeLock: PowerManager.WakeLock? = null
               private var wifiLock: WifiManager.WifiLock? = null
               private var baseUrl: String = "http://192.168.100.14:8000"
+              private var authToken: String = ""
               private var lastAckedCommandKey: String = ""
 
+              private val cacheLock = Any()
               private var cachedFileId: String = ""
               private var cachedFileSize: Long = 0L
               private var cachedBlockSize: Int = 32768
               private var cachedWorkFile: File? = null
+              private var cachedRaf: RandomAccessFile? = null
               private val fetchedBlocks = HashSet<Long>()
 
               private val githubVersionUrl =
@@ -439,6 +450,9 @@ jobs:
                   val urlExtra = intent?.getStringExtra(EXTRA_BASE_URL)
                   if (!urlExtra.isNullOrBlank()) {
                       baseUrl = urlExtra.trim().trimEnd('/')
+                  }
+                  if (intent?.hasExtra(EXTRA_AUTH_TOKEN) == true) {
+                      authToken = intent.getStringExtra(EXTRA_AUTH_TOKEN)?.trim() ?: ""
                   }
                   if (intent?.hasExtra(EXTRA_KEEP_SCREEN_ON) == true) {
                       keepScreenOnEnabled = intent.getBooleanExtra(EXTRA_KEEP_SCREEN_ON, true)
@@ -482,6 +496,12 @@ jobs:
                   super.onDestroy()
               }
 
+              private fun applyAuthHeader(conn: HttpURLConnection) {
+                  if (authToken.isNotEmpty()) {
+                      conn.setRequestProperty("Authorization", "Bearer $authToken")
+                  }
+              }
+
               private fun stopWorker() {
                   isRunning = false
                   releaseLocks()
@@ -490,10 +510,15 @@ jobs:
               }
 
               private fun clearSliceCache() {
-                  synchronized(fetchedBlocks) {
+                  synchronized(cacheLock) {
                       fetchedBlocks.clear()
                       cachedFileId = ""
                       cachedFileSize = 0L
+                      try {
+                          cachedRaf?.close()
+                      } catch (_: Exception) {
+                      }
+                      cachedRaf = null
                       cachedWorkFile?.delete()
                       cachedWorkFile = null
                   }
@@ -589,6 +614,7 @@ jobs:
                           doOutput = true
                           setRequestProperty("Content-Type", "application/json")
                           setRequestProperty("X-Worker-Id", Build.MODEL)
+                          applyAuthHeader(this)
                       }
                       OutputStreamWriter(conn.outputStream).use { it.write(payload) }
                       conn.inputStream.use { it.readBytes() }
@@ -636,6 +662,7 @@ jobs:
                           readTimeout = 5000
                           doOutput = true
                           setRequestProperty("Content-Type", "application/json")
+                          applyAuthHeader(this)
                       }
                       OutputStreamWriter(conn.outputStream).use { it.write(payload) }
                       conn.inputStream.use { it.readBytes() }
@@ -798,6 +825,7 @@ jobs:
                               connectTimeout = 5000
                               readTimeout = 8000
                               setRequestProperty("X-Worker-Id", Build.MODEL)
+                              applyAuthHeader(this)
                           }
                           val code = conn.responseCode
                           if (code == 409) {
@@ -824,8 +852,32 @@ jobs:
                   return null
               }
 
+              private fun ensureCachedRafLocked(fileId: String, fileSize: Long, blockSize: Int, ext: String): RandomAccessFile? {
+                  if (fileId.isNotEmpty() && fileId != cachedFileId) {
+                      fetchedBlocks.clear()
+                      try {
+                          cachedRaf?.close()
+                      } catch (_: Exception) {
+                      }
+                      cachedRaf = null
+                      cachedWorkFile?.delete()
+                      cachedWorkFile = null
+                      cachedFileId = fileId
+                      cachedFileSize = fileSize
+                      cachedBlockSize = blockSize
+                  }
+
+                  if (cachedWorkFile == null || cachedRaf == null) {
+                      val f = File(cacheDir, "grid_cache_${fileId.ifEmpty { "default" }}.$ext")
+                      val raf = RandomAccessFile(f, "rw")
+                      raf.setLength(fileSize)
+                      cachedWorkFile = f
+                      cachedRaf = raf
+                  }
+                  return cachedRaf
+              }
+
               private fun prepareWorkFileWithBlockCache(
-                  jobId: Int,
                   fileId: String,
                   fileSize: Long,
                   blockSize: Int,
@@ -835,57 +887,35 @@ jobs:
               ): File? {
                   if (fileSize <= 0L) return null
                   val bSize = maxOf(4096, blockSize)
+                  val targetBlocks = ArrayList<Long>()
 
-                  synchronized(fetchedBlocks) {
-                      if (fileId.isNotEmpty() && fileId != cachedFileId) {
-                          fetchedBlocks.clear()
-                          cachedWorkFile?.delete()
-                          cachedWorkFile = null
-                          cachedFileId = fileId
-                          cachedFileSize = fileSize
-                          cachedBlockSize = bSize
-                      }
-
-                      if (cachedWorkFile == null) {
-                          val f = File(cacheDir, "grid_cache_${fileId.ifEmpty { "default" }}.$ext")
-                          RandomAccessFile(f, "rw").use { raf ->
-                              raf.setLength(fileSize)
-                          }
-                          cachedWorkFile = f
-                      }
-
+                  synchronized(cacheLock) {
+                      val raf = ensureCachedRafLocked(fileId, fileSize, bSize, ext) ?: return null
                       if (headerB64.isNotEmpty()) {
                           val initBytes = Base64.decode(headerB64, Base64.DEFAULT)
-                          RandomAccessFile(cachedWorkFile, "rw").use { raf ->
-                              raf.seek(0L)
-                              raf.write(initBytes)
-                          }
+                          raf.seek(0L)
+                          raf.write(initBytes)
                           val coveredBlocks = (initBytes.size.toLong() + bSize - 1L) / bSize
                           for (b in 0 until coveredBlocks) {
                               fetchedBlocks.add(b)
                           }
                       }
-                  }
 
-                  val workFile = cachedWorkFile ?: return null
-                  val needAllBlocks = fullFile || (fileSize <= 262144L)
-                  val totalBlocks = (fileSize + bSize - 1L) / bSize
-                  val targetBlocks = ArrayList<Long>()
-
-                  if (needAllBlocks) {
-                      for (b in 0 until totalBlocks) {
-                          synchronized(fetchedBlocks) {
+                      val needAllBlocks = fullFile || (fileSize <= 262144L)
+                      val totalBlocks = (fileSize + bSize - 1L) / bSize
+                      if (needAllBlocks) {
+                          for (b in 0 until totalBlocks) {
                               if (!fetchedBlocks.contains(b)) targetBlocks.add(b)
                           }
-                      }
-                  } else {
-                      val headEnd = minOf(totalBlocks, 2L)
-                      val tailStart = maxOf(headEnd, totalBlocks - 2L)
-                      for (b in 0 until headEnd) {
-                          synchronized(fetchedBlocks) { if (!fetchedBlocks.contains(b)) targetBlocks.add(b) }
-                      }
-                      for (b in tailStart until totalBlocks) {
-                          synchronized(fetchedBlocks) { if (!fetchedBlocks.contains(b)) targetBlocks.add(b) }
+                      } else {
+                          val headEnd = minOf(totalBlocks, 2L)
+                          val tailStart = maxOf(headEnd, totalBlocks - 2L)
+                          for (b in 0 until headEnd) {
+                              if (!fetchedBlocks.contains(b)) targetBlocks.add(b)
+                          }
+                          for (b in tailStart until totalBlocks) {
+                              if (!fetchedBlocks.contains(b)) targetBlocks.add(b)
+                          }
                       }
                   }
 
@@ -894,16 +924,17 @@ jobs:
                       val off = bIdx * bSize.toLong()
                       val len = minOf(bSize.toLong(), fileSize - off).toInt()
                       val chunk = fetchSliceFromServer(fileId, off, len) ?: return null
-                      synchronized(fetchedBlocks) {
-                          RandomAccessFile(workFile, "rw").use { raf ->
-                              raf.seek(off)
-                              raf.write(chunk, 0, minOf(chunk.size, len))
-                          }
+                      synchronized(cacheLock) {
+                          val raf = ensureCachedRafLocked(fileId, fileSize, bSize, ext) ?: return null
+                          raf.seek(off)
+                          raf.write(chunk, 0, minOf(chunk.size, len))
                           fetchedBlocks.add(bIdx)
                       }
                   }
 
-                  return workFile
+                  synchronized(cacheLock) {
+                      return cachedWorkFile
+                  }
               }
 
               private fun testArchivePasswordWithDetail(
@@ -926,10 +957,7 @@ jobs:
                           }
                           Pair(true, "")
                       } else {
-                          val opts = ArchiveOptions.builder()
-                              .maxDictionarySize(256L * 1024L * 1024L)
-                              .build()
-                          Archive(workFile, password, opts).use { archive ->
+                          Archive(workFile, password).use { archive ->
                               val headers = archive.fileHeaders
                               if (headers.isEmpty()) {
                                   return Pair(false, "RAR sans fileHeaders (extrait insuffisant ou non parsé)")
@@ -954,6 +982,7 @@ jobs:
                       readTimeout = 5000
                       setRequestProperty("X-Worker-Id", Build.MODEL)
                       setRequestProperty("X-Worker-Version", "v${BuildConfig.VERSION_NAME}#${BuildConfig.VERSION_CODE}")
+                      applyAuthHeader(this)
                   }
                   val response = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                   conn.disconnect()
@@ -977,6 +1006,7 @@ jobs:
                       readTimeout = 5000
                       doOutput = true
                       setRequestProperty("Content-Type", "application/json")
+                      applyAuthHeader(this)
                   }
                   OutputStreamWriter(conn.outputStream).use { it.write(payload) }
                   conn.inputStream.use { it.readBytes() }
@@ -1032,7 +1062,6 @@ jobs:
                                   try {
                                       val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
                                       val workFile = prepareWorkFileWithBlockCache(
-                                          jobId = -1,
                                           fileId = fileId,
                                           fileSize = fileSize,
                                           blockSize = blockSize,
@@ -1115,7 +1144,6 @@ jobs:
                                   try {
                                       val ext = if (archiveType.equals("zip", ignoreCase = true)) "zip" else "rar"
                                       val workFile = prepareWorkFileWithBlockCache(
-                                          jobId = jobId,
                                           fileId = fileId,
                                           fileSize = fileSize,
                                           blockSize = blockSize,
@@ -1297,6 +1325,7 @@ jobs:
 
                   val tvVersion = findViewById<TextView>(R.id.tvVersion)
                   val etUrl = findViewById<EditText>(R.id.etServerUrl)
+                  val etToken = findViewById<EditText>(R.id.etAuthToken)
                   swKeepScreenOn = findViewById(R.id.swKeepScreenOn)
                   btnToggle = findViewById(R.id.btnToggle)
                   val btnCheckUpdate = findViewById<Button>(R.id.btnCheckUpdate)
@@ -1313,9 +1342,11 @@ jobs:
 
                   fun startServiceWorker() {
                       val baseUrl = etUrl.text.toString().trim().trimEnd('/')
+                      val tokenVal = etToken.text.toString().trim()
                       val intent = Intent(this, WorkerService::class.java).apply {
                           action = WorkerService.ACTION_START
                           putExtra(WorkerService.EXTRA_BASE_URL, baseUrl)
+                          putExtra(WorkerService.EXTRA_AUTH_TOKEN, tokenVal)
                           putExtra(WorkerService.EXTRA_KEEP_SCREEN_ON, swKeepScreenOn.isChecked)
                       }
                       ContextCompat.startForegroundService(this, intent)
@@ -1342,9 +1373,11 @@ jobs:
 
                   btnCheckUpdate.setOnClickListener {
                       val baseUrl = etUrl.text.toString().trim().trimEnd('/')
+                      val tokenVal = etToken.text.toString().trim()
                       val intent = Intent(this, WorkerService::class.java).apply {
                           action = WorkerService.ACTION_CHECK_UPDATE
                           putExtra(WorkerService.EXTRA_BASE_URL, baseUrl)
+                          putExtra(WorkerService.EXTRA_AUTH_TOKEN, tokenVal)
                       }
                       ContextCompat.startForegroundService(this, intent)
                   }
