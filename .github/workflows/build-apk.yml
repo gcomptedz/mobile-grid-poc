@@ -304,8 +304,7 @@ jobs:
 
               // Remplace OWNER/REPO par ton dépôt GitHub réel
               private val githubVersionUrl =
-                  "https://github.com/OWNER/REPO/releases/download/worker-latest/version.json"
-
+    "https://github.com/gcomptedz/mobile-grid-poc/releases/download/worker-latest/version.json"
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   setContentView(R.layout.activity_main)
