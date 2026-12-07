@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 env:
-  APP_VERSION_CODE: 15
-  APP_VERSION_NAME: "0.15-poc"
+  APP_VERSION_CODE: 16
+  APP_VERSION_NAME: "0.16-poc"
 
 jobs:
   build:
@@ -148,9 +148,19 @@ jobs:
                   buildConfig true
               }
 
+              signingConfigs {
+                  release {
+                      storeFile file(System.getenv("KEYSTORE_PATH") ?: "keystore.jks")
+                      storePassword System.getenv("KEYSTORE_PASSWORD") ?: ""
+                      keyAlias System.getenv("KEY_ALIAS") ?: ""
+                      keyPassword System.getenv("KEY_PASSWORD") ?: ""
+                  }
+              }
+
               buildTypes {
                   release {
                       minifyEnabled false
+                      signingConfig signingConfigs.release
                   }
               }
 
@@ -352,6 +362,7 @@ jobs:
           import android.os.Build
           import android.os.IBinder
           import android.os.PowerManager
+          import android.provider.Settings
           import android.util.Base64
           import androidx.core.app.NotificationCompat
           import androidx.core.content.FileProvider
@@ -369,7 +380,7 @@ jobs:
           import java.io.RandomAccessFile
           import java.net.HttpURLConnection
           import java.net.URL
-          import java.util.zip.ZipInputStream
+          import java.security.MessageDigest
           import javax.crypto.Mac
           import javax.crypto.spec.SecretKeySpec
           import kotlin.concurrent.thread
@@ -408,12 +419,13 @@ jobs:
                   pos += 4  // CRC32 du header
                   val hs = readVint(data, pos) ?: return null
                   val headerSize = hs.first
-                  val headerStart = hs.second
-                  if (headerSize < 1L || headerSize > 1_048_576L) return null
-                  val headerEnd = headerStart + headerSize.toInt()
-                  if (headerEnd > data.size) return null
+                  val bodyStart = hs.second
+                  if (headerSize < 4L || headerSize > 1_048_576L) return null
+                  // headerSize couvre le corps + le CRC32 de 4 octets qui précède
+                  val headerEnd = bodyStart + headerSize.toInt() - 4
+                  if (headerEnd > data.size || headerEnd <= bodyStart) return null
 
-                  var p = headerStart
+                  var p = bodyStart
                   val ht = readVint(data, p) ?: return null
                   val headerType = ht.first
                   p = ht.second
@@ -421,21 +433,16 @@ jobs:
                   val headerFlags = hf.first
                   p = hf.second
 
-                  var extraSize = 0L
                   if ((headerFlags and 0x0001L) != 0L) {
                       val es = readVint(data, p) ?: return null
-                      extraSize = es.first
                       p = es.second
                   }
-                  var dataSize = 0L
                   if ((headerFlags and 0x0002L) != 0L) {
                       val ds = readVint(data, p) ?: return null
-                      dataSize = ds.first
                       p = ds.second
                   }
 
                   if (headerType == 4L) {
-                      // HEAD_ENCRYPTION body: HashKey(vint) Lg2Count(1) Salt(16) PswCheck(8) CheckValue(8)
                       val hk = readVint(data, p) ?: return null
                       p = hk.second
                       if (p + 1 + 16 + 8 > headerEnd) return null
@@ -446,9 +453,8 @@ jobs:
                       return Rar5PswInfo(salt, lg2, pswCheck)
                   }
 
-                  val nextPos = headerEnd + extraSize.toInt() + dataSize.toInt()
-                  if (nextPos <= pos) return null
-                  pos = nextPos
+                  if (headerEnd <= pos) return null
+                  pos = headerEnd
               }
               return null
           }
@@ -512,7 +518,7 @@ jobs:
                   const val CHANNEL_ID = "grid_worker_channel"
                   const val NOTIF_ID = 1001
                   const val MAX_JSON_BYTES = 2 * 1024 * 1024
-                  const val MAX_HEADER_B64_CHARS = 256 * 1024
+                  const val MAX_HEADER_B64_CHARS = 512 * 1024
                   const val MAX_CACHE_FILE_BYTES = 2048L * 1024L * 1024L
 
                   @Volatile var isRunning: Boolean = false
@@ -528,6 +534,7 @@ jobs:
                   @Volatile var isCharging: Boolean = false
                   @Volatile var netErrorsCount: Int = 0
                   @Volatile var lastTestMode: String = "-"
+                  @Volatile var forceFullRar5: Boolean = false
               }
 
               private var wakeLock: PowerManager.WakeLock? = null
@@ -574,7 +581,7 @@ jobs:
                       ACTION_CHECK_UPDATE -> {
                           startForeground(NOTIF_ID, buildNotification("Vérification MAJ GitHub..."))
                           thread(start = true) {
-                              val res = try { checkAndInstallZipUpdate(true) }
+                              val res = try { checkAndInstallApkUpdate(true) }
                               catch (t: Throwable) { Pair(false, "${t.javaClass.simpleName}: ${t.message}") }
                               postCommandStatus("check_update", 0, res.first, res.second)
                           }
@@ -665,6 +672,7 @@ jobs:
                       put("current_range", currentRangeText)
                       put("local_pct", localProgressPct.toDouble())
                       put("test_mode", lastTestMode)
+                      put("force_full_rar5", forceFullRar5)
                   }
               }
 
@@ -784,36 +792,47 @@ jobs:
                   return total
               }
 
-              private fun unzipApk(zipFile: File, outApkFile: File): Boolean {
-                  val canonicalCache = cacheDir.canonicalPath
-                  ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
-                      var entry = zis.nextEntry
-                      while (entry != null) {
-                          val name = entry.name ?: ""
-                          if (!entry.isDirectory && name.lowercase().endsWith(".apk")) {
-                              val targetCanonical = outApkFile.canonicalPath
-                              if (!targetCanonical.startsWith(canonicalCache + File.separator)) {
-                                  throw SecurityException("Chemin d'extraction invalide")
-                              }
-                              FileOutputStream(outApkFile).use { out ->
-                                  val buf = ByteArray(16384)
-                                  while (true) {
-                                      val n = zis.read(buf)
-                                      if (n == -1) break
-                                      out.write(buf, 0, n)
-                                  }
-                              }
-                              zis.closeEntry()
-                              return outApkFile.exists() && outApkFile.length() > 0L
-                          }
-                          zis.closeEntry()
-                          entry = zis.nextEntry
+              private fun sha256OfFile(file: File): String {
+                  val md = MessageDigest.getInstance("SHA-256")
+                  FileInputStream(file).use { input ->
+                      val buf = ByteArray(16384)
+                      while (true) {
+                          val n = input.read(buf)
+                          if (n == -1) break
+                          md.update(buf, 0, n)
                       }
                   }
-                  return false
+                  val digest = md.digest()
+                  val sb = StringBuilder()
+                  for (b in digest) sb.append(String.format("%02x", b))
+                  return sb.toString()
               }
 
-              private fun checkAndInstallZipUpdate(verbose: Boolean): Pair<Boolean, String> {
+              /**
+               * Ouvre l'écran système "Installer des applis inconnues" pour GridWorker.
+               * Retourne true si l'autorisation est déjà accordée.
+               */
+              private fun ensureInstallPermission(): Boolean {
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+                  return try {
+                      if (packageManager.canRequestPackageInstalls()) {
+                          true
+                      } else {
+                          val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                              data = Uri.parse("package:$packageName")
+                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          }
+                          startActivity(intent)
+                          updateStatus("Autorisez 'Installer des applis inconnues' pour GridWorker puis relancez la MAJ.")
+                          false
+                      }
+                  } catch (t: Throwable) {
+                      updateStatus("Impossible d'ouvrir les paramètres : ${t.message}")
+                      false
+                  }
+              }
+
+              private fun checkAndInstallApkUpdate(verbose: Boolean): Pair<Boolean, String> {
                   return try {
                       val conn = (URL(githubVersionUrl).openConnection() as HttpURLConnection).apply {
                           requestMethod = "GET"
@@ -834,66 +853,71 @@ jobs:
                       val json = JSONObject(body)
                       val remoteCode = json.optInt("version_code", BuildConfig.VERSION_CODE)
                       val remoteName = json.optString("version_name", "")
-                      val zipUrl = json.optString("zip_url", "")
+                      val apkUrl = json.optString("apk_url", "")
+                      val expectedSha = json.optString("apk_sha256", "")
 
-                      if (remoteCode > BuildConfig.VERSION_CODE && zipUrl.isNotEmpty()) {
-                          updateStatus("MAJ v$remoteName (#$remoteCode) : téléchargement .zip...")
-                          val zipFile = File(cacheDir, "update.zip")
-                          val dlConn = (URL(zipUrl).openConnection() as HttpURLConnection).apply {
-                              instanceFollowRedirects = true
-                              connectTimeout = 10000
-                              readTimeout = 30000
-                              setRequestProperty("User-Agent", "MobileGridWorker/${BuildConfig.VERSION_CODE}")
-                          }
-                          val dlCode = dlConn.responseCode
-                          if (dlCode !in 200..299) {
-                              dlConn.disconnect()
-                              val errMsg = "HTTP $dlCode sur zip_url"
-                              updateStatus("Erreur MAJ : $errMsg")
-                              return Pair(false, errMsg)
-                          }
-                          BufferedInputStream(dlConn.inputStream).use { input ->
-                              FileOutputStream(zipFile).use { out ->
-                                  val buf = ByteArray(16384)
-                                  while (true) {
-                                      val n = input.read(buf)
-                                      if (n == -1) break
-                                      out.write(buf, 0, n)
-                                  }
-                              }
-                          }
-                          dlConn.disconnect()
-                          val zipSize = zipFile.length()
-
-                          updateStatus("Décompression du .zip (${zipSize} o)...")
-                          val extractedApk = File(cacheDir, "extracted_update.apk")
-                          val ok = try { unzipApk(zipFile, extractedApk) } finally { zipFile.delete() }
-
-                          if (!ok) {
-                              val errMsg = "Aucun .apk trouvé dans update.zip"
-                              updateStatus("Erreur : $errMsg")
-                              return Pair(false, errMsg)
-                          }
-                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-                              val errMsg = "Autorisation 'Installer des applis inconnues' requise"
-                              updateStatus("Erreur MAJ : $errMsg")
-                              return Pair(false, errMsg)
-                          }
-                          val apkSize = extractedApk.length()
-                          val uri: Uri = FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", extractedApk)
-                          val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                              setDataAndType(uri, "application/vnd.android.package-archive")
-                              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                          }
-                          updateStatus("Installation MAJ #$remoteCode (${apkSize} o)...")
-                          startActivity(installIntent)
-                          Pair(true, "ZIP ${zipSize} o extrait -> APK ${apkSize} o, installateur lancé (#$remoteCode)")
-                      } else {
+                      if (remoteCode <= BuildConfig.VERSION_CODE || apkUrl.isEmpty()) {
                           val infoMsg = "Déjà à jour (local=#${BuildConfig.VERSION_CODE}, distant=#$remoteCode)"
                           if (verbose) updateStatus(infoMsg)
-                          Pair(true, infoMsg)
+                          return Pair(true, infoMsg)
                       }
+
+                      if (!ensureInstallPermission()) {
+                          return Pair(false, "Autorisation 'Installer des applis inconnues' requise (écran Paramètres ouvert)")
+                      }
+
+                      updateStatus("MAJ v$remoteName (#$remoteCode) : téléchargement APK...")
+                      val apkFile = File(cacheDir, "update.apk")
+                      val dlConn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                          instanceFollowRedirects = true
+                          connectTimeout = 10000
+                          readTimeout = 60000
+                          setRequestProperty("User-Agent", "MobileGridWorker/${BuildConfig.VERSION_CODE}")
+                      }
+                      val dlCode = dlConn.responseCode
+                      if (dlCode !in 200..299) {
+                          dlConn.disconnect()
+                          val errMsg = "HTTP $dlCode sur apk_url"
+                          updateStatus("Erreur MAJ : $errMsg")
+                          return Pair(false, errMsg)
+                      }
+                      BufferedInputStream(dlConn.inputStream).use { input ->
+                          FileOutputStream(apkFile).use { out ->
+                              val buf = ByteArray(16384)
+                              while (true) {
+                                  val n = input.read(buf)
+                                  if (n == -1) break
+                                  out.write(buf, 0, n)
+                              }
+                          }
+                      }
+                      dlConn.disconnect()
+                      val apkSize = apkFile.length()
+
+                      if (expectedSha.isNotEmpty()) {
+                          updateStatus("Vérification SHA-256...")
+                          val actualSha = sha256OfFile(apkFile)
+                          if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                              apkFile.delete()
+                              val errMsg = "SHA-256 invalide (attendu=$expectedSha, obtenu=$actualSha)"
+                              updateStatus("Erreur MAJ : $errMsg")
+                              return Pair(false, errMsg)
+                          }
+                      }
+
+                      val uri: Uri = FileProvider.getUriForFile(
+                          this,
+                          "${BuildConfig.APPLICATION_ID}.fileprovider",
+                          apkFile
+                      )
+                      val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                          setDataAndType(uri, "application/vnd.android.package-archive")
+                          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      }
+                      updateStatus("Installation MAJ #$remoteCode (${apkSize} o)...")
+                      startActivity(installIntent)
+                      Pair(true, "APK ${apkSize} o téléchargé, installateur lancé (#$remoteCode)")
                   } catch (t: Throwable) {
                       val errMsg = "${t.javaClass.simpleName}: ${t.message}"
                       if (verbose) updateStatus("Erreur MAJ : $errMsg")
@@ -1110,6 +1134,7 @@ jobs:
                       readTimeout = 5000
                       setRequestProperty("X-Worker-Id", Build.MODEL)
                       setRequestProperty("X-Worker-Version", "v${BuildConfig.VERSION_NAME}#${BuildConfig.VERSION_CODE}")
+                      if (forceFullRar5) setRequestProperty("X-Force-Full-Rar5", "1")
                       applyAuthHeader(this)
                   }
                   val response = readStreamLimited(conn.inputStream, MAX_JSON_BYTES)
@@ -1155,7 +1180,7 @@ jobs:
                               if (command == "check_update") {
                                   if (cmdKey != lastAckedCommandKey) {
                                       lastAckedCommandKey = cmdKey
-                                      val res = checkAndInstallZipUpdate(true)
+                                      val res = checkAndInstallApkUpdate(true)
                                       postCommandStatus("check_update", seq, res.first, res.second)
                                       if (res.first && res.second.contains("installateur lancé")) {
                                           stopWorker(); stopSelf(); return@thread
@@ -1246,6 +1271,13 @@ jobs:
                                   val rar5Info = parseRar5InfoFromB64(archiveType, formatLabel, headerB64)
                                   val usePsw = rar5Info != null && rar5Info.pswCheck.isNotEmpty()
                                   val effectiveMode = if (usePsw) "pswcheck" else "extract"
+
+                                  // Si on est en RAR5, full_file=false, et que le parseur a échoué :
+                                  // on signale au coordinateur qu'il faut forcer full_file=True pour les prochains lots.
+                                  if (formatLabel == "RAR5" && !usePsw && !fullFile && !forceFullRar5) {
+                                      forceFullRar5 = true
+                                      postRemoteLog("WARN", "RAR5 pswcheck indisponible sur cette archive (header layout inattendu). Fallback force_full_rar5=true.")
+                                  }
 
                                   updateStatus(
                                       String.format(
@@ -1497,25 +1529,58 @@ jobs:
           }
           EOF
 
-      - name: Build debug APK
+      - name: Restore or generate keystore
+        run: |
+          mkdir -p apk-build
+          if [ -n "${{ secrets.KEYSTORE_B64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_B64 }}" | base64 -d > apk-build/keystore.jks
+            echo "Keystore restauré depuis les secrets GitHub."
+          else
+            echo "Aucun secret KEYSTORE_B64 : génération d'un keystore stable (sera recréé à l'identique ? NON : voir instructions)."
+            keytool -genkeypair -v \
+              -keystore apk-build/keystore.jks \
+              -alias gridworker \
+              -storepass gridworker2024 \
+              -keypass gridworker2024 \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=GridWorker PoC, OU=Dev, O=MobileGrid, L=Alger, C=DZ"
+          fi
+          echo "KEYSTORE_PATH=$PWD/apk-build/keystore.jks" >> $GITHUB_ENV
+          if [ -n "${{ secrets.KEYSTORE_PASSWORD }}" ]; then
+            echo "KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}" >> $GITHUB_ENV
+            echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> $GITHUB_ENV
+          else
+            echo "KEYSTORE_PASSWORD=gridworker2024" >> $GITHUB_ENV
+            echo "KEY_ALIAS=gridworker" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=gridworker2024" >> $GITHUB_ENV
+          fi
+
+      - name: Build signed release APK
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export ANDROID_SDK_ROOT=$ANDROID_HOME
           cd apk-build
           gradle wrapper --gradle-version 8.7 --no-daemon
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
-      - name: Package APK into zip and prepare release metadata
+      - name: Prepare release assets (APK direct, no zip)
         run: |
           mkdir -p release-assets
-          zip -j release-assets/grid-worker-update.zip apk-build/app/build/outputs/apk/debug/app-debug.apk
+          cp apk-build/app/build/outputs/apk/release/app-release.apk release-assets/grid-worker.apk
+          APK_SIZE=$(stat -c%s release-assets/grid-worker.apk)
+          APK_SHA=$(sha256sum release-assets/grid-worker.apk | cut -d' ' -f1)
           cat << EOF > release-assets/version.json
           {
             "version_code": ${APP_VERSION_CODE},
             "version_name": "${APP_VERSION_NAME}",
-            "zip_url": "https://github.com/${{ github.repository }}/releases/download/worker-latest/grid-worker-update.zip"
+            "apk_url": "https://github.com/${{ github.repository }}/releases/download/worker-latest/grid-worker.apk",
+            "apk_size": ${APK_SIZE},
+            "apk_sha256": "${APK_SHA}"
           }
           EOF
+          echo "APK_SIZE=$APK_SIZE"
+          echo "APK_SHA256=$APK_SHA"
 
       - name: Publish or update GitHub Release (worker-latest)
         uses: softprops/action-gh-release@v2
@@ -1523,7 +1588,7 @@ jobs:
           tag_name: worker-latest
           name: Mobile Grid Worker Latest
           files: |
-            release-assets/grid-worker-update.zip
+            release-assets/grid-worker.apk
             release-assets/version.json
           draft: false
           prerelease: false
@@ -1532,4 +1597,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: grid-worker-apk
-          path: apk-build/app/build/outputs/apk/debug/app-debug.apk
+          path: release-assets/grid-worker.apk
