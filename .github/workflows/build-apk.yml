@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 env:
-  APP_VERSION_CODE: 6
-  APP_VERSION_NAME: "0.6-poc"
+  APP_VERSION_CODE: 7
+  APP_VERSION_NAME: "0.7-poc"
 
 jobs:
   build:
@@ -333,6 +333,7 @@ jobs:
               private var wakeLock: PowerManager.WakeLock? = null
               private var wifiLock: WifiManager.WifiLock? = null
               private var baseUrl: String = "http://192.168.100.14:8000"
+              private var lastAckedCommandKey: String = ""
 
               private val githubVersionUrl =
                   "https://github.com/gcomptedz/mobile-grid-poc/releases/download/worker-latest/version.json"
@@ -353,12 +354,14 @@ jobs:
                   when (intent?.action) {
                       ACTION_STOP -> {
                           stopWorker()
+                          postCommandStatus("stop", 0, true, "Service arrêté manuellement")
                           stopSelf()
                       }
                       ACTION_CHECK_UPDATE -> {
                           startForeground(NOTIF_ID, buildNotification("Vérification MAJ GitHub..."))
                           thread(start = true) {
-                              checkAndInstallZipUpdate(verbose = true)
+                              val res = checkAndInstallZipUpdate(verbose = true)
+                              postCommandStatus("check_update", 0, res.first, res.second)
                           }
                       }
                       else -> {
@@ -366,6 +369,7 @@ jobs:
                               isRunning = true
                               acquireLocks()
                               startForeground(NOTIF_ID, buildNotification("Connexion au serveur..."))
+                              postRemoteLog("INFO", "Service démarré sur ${Build.MODEL} (v${BuildConfig.VERSION_NAME}#${BuildConfig.VERSION_CODE})")
                               startWorkerLoop()
                           }
                       }
@@ -430,6 +434,44 @@ jobs:
                   wifiLock = null
               }
 
+              private fun postJson(endpoint: String, obj: JSONObject) {
+                  try {
+                      val payload = obj.toString()
+                      val conn = (URL("$baseUrl$endpoint").openConnection() as HttpURLConnection).apply {
+                          requestMethod = "POST"
+                          connectTimeout = 4000
+                          readTimeout = 4000
+                          doOutput = true
+                          setRequestProperty("Content-Type", "application/json")
+                          setRequestProperty("X-Worker-Id", Build.MODEL)
+                      }
+                      OutputStreamWriter(conn.outputStream).use { it.write(payload) }
+                      conn.inputStream.use { it.readBytes() }
+                      conn.disconnect()
+                  } catch (_: Exception) {
+                  }
+              }
+
+              private fun postRemoteLog(level: String, message: String) {
+                  val obj = JSONObject().apply {
+                      put("worker_id", Build.MODEL)
+                      put("level", level)
+                      put("message", message)
+                  }
+                  thread(start = true) { postJson("/log", obj) }
+              }
+
+              private fun postCommandStatus(command: String, seq: Int, ok: Boolean, detail: String) {
+                  val obj = JSONObject().apply {
+                      put("worker_id", Build.MODEL)
+                      put("command", command)
+                      put("command_seq", seq)
+                      put("ok", ok)
+                      put("detail", detail)
+                  }
+                  thread(start = true) { postJson("/command_status", obj) }
+              }
+
               private fun totalSpace(alphabet: String, maxLen: Int): Long {
                   if (alphabet.isEmpty() || maxLen < 1) return 0L
                   val base = alphabet.length.toLong()
@@ -466,13 +508,20 @@ jobs:
                   return false
               }
 
-              private fun checkAndInstallZipUpdate(verbose: Boolean): Boolean {
+              private fun checkAndInstallZipUpdate(verbose: Boolean): Pair<Boolean, String> {
                   return try {
                       val conn = (URL(githubVersionUrl).openConnection() as HttpURLConnection).apply {
                           requestMethod = "GET"
                           connectTimeout = 6000
                           readTimeout = 6000
                           setRequestProperty("User-Agent", "MobileGridWorker/${BuildConfig.VERSION_CODE}")
+                      }
+                      val codeHttp = conn.responseCode
+                      if (codeHttp !in 200..299) {
+                          conn.disconnect()
+                          val errMsg = "HTTP $codeHttp sur version.json ($githubVersionUrl)"
+                          if (verbose) updateStatus("Erreur MAJ : $errMsg")
+                          return Pair(false, errMsg)
                       }
                       val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                       conn.disconnect()
@@ -491,14 +540,22 @@ jobs:
                               readTimeout = 30000
                               setRequestProperty("User-Agent", "MobileGridWorker/${BuildConfig.VERSION_CODE}")
                           }
+                          val dlCode = dlConn.responseCode
+                          if (dlCode !in 200..299) {
+                              dlConn.disconnect()
+                              val errMsg = "HTTP $dlCode sur zip_url ($zipUrl)"
+                              updateStatus("Erreur MAJ : $errMsg")
+                              return Pair(false, errMsg)
+                          }
                           dlConn.inputStream.use { input ->
                               FileOutputStream(zipFile).use { out ->
                                   input.copyTo(out)
                               }
                           }
                           dlConn.disconnect()
+                          val zipSize = zipFile.length()
 
-                          updateStatus("Décompression du .zip...")
+                          updateStatus("Décompression du .zip (${zipSize} o)...")
                           val extractedApk = File(cacheDir, "extracted_update.apk")
                           val ok = try {
                               unzipApk(zipFile, extractedApk)
@@ -507,10 +564,12 @@ jobs:
                           }
 
                           if (!ok) {
-                              updateStatus("Erreur : aucun .apk dans le .zip")
-                              return false
+                              val errMsg = "Aucun .apk trouvé dans update.zip (${zipSize} o)"
+                              updateStatus("Erreur : $errMsg")
+                              return Pair(false, errMsg)
                           }
 
+                          val apkSize = extractedApk.length()
                           val uri: Uri = FileProvider.getUriForFile(
                               this,
                               "${BuildConfig.APPLICATION_ID}.fileprovider",
@@ -521,20 +580,18 @@ jobs:
                               addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                               addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                           }
-                          updateStatus("Installation MAJ #$remoteCode...")
+                          updateStatus("Installation MAJ #$remoteCode (${apkSize} o)...")
                           startActivity(installIntent)
-                          true
+                          Pair(true, "ZIP ${zipSize} o extrait -> APK ${apkSize} o, installateur lancé (#$remoteCode)")
                       } else {
-                          if (verbose) {
-                              updateStatus("À jour (local=#${BuildConfig.VERSION_CODE}, GitHub=#$remoteCode)")
-                          }
-                          false
+                          val infoMsg = "Déjà à jour (local=#${BuildConfig.VERSION_CODE}, distant=#$remoteCode)"
+                          if (verbose) updateStatus(infoMsg)
+                          Pair(true, infoMsg)
                       }
                   } catch (e: Exception) {
-                      if (verbose) {
-                          updateStatus("Erreur MAJ : ${e.message}")
-                      }
-                      false
+                      val errMsg = "${e.javaClass.simpleName}: ${e.message}"
+                      if (verbose) updateStatus("Erreur MAJ : $errMsg")
+                      Pair(false, errMsg)
                   }
               }
 
@@ -572,26 +629,28 @@ jobs:
                   return try {
                       if (archiveType.equals("zip", ignoreCase = true)) {
                           val zipFile = ZipFile(chunkFile)
-                          if (!zipFile.isEncrypted) return true
-                          val firstHeader = zipFile.fileHeaders.firstOrNull() ?: return false
+                          if (!zipFile.isEncrypted) return false
+                          val targetHeader = zipFile.fileHeaders.firstOrNull { !it.isDirectory }
+                              ?: zipFile.fileHeaders.firstOrNull()
+                              ?: return false
                           zipFile.setPassword(password.toCharArray())
-                          zipFile.getInputStream(firstHeader).use { input ->
-                              val buf = ByteArray(256)
-                              input.read(buf)
+                          zipFile.getInputStream(targetHeader).use { input ->
+                              val buf = ByteArray(4096)
+                              while (input.read(buf) != -1) {
+                              }
                           }
                           true
                       } else {
                           Archive(chunkFile, password).use { archive ->
-                              if (archive.isEncrypted) {
-                                  val header = archive.fileHeaders.firstOrNull() ?: return false
-                                  val dummyOut = object : OutputStream() {
-                                      override fun write(b: Int) {}
-                                  }
-                                  archive.extractFile(header, dummyOut)
-                                  true
-                              } else {
-                                  true
+                              if (!archive.isEncrypted) return false
+                              val header = archive.fileHeaders.firstOrNull { !it.isDirectory }
+                                  ?: archive.fileHeaders.firstOrNull()
+                                  ?: return false
+                              val dummyOut = object : OutputStream() {
+                                  override fun write(b: Int) {}
                               }
+                              archive.extractFile(header, dummyOut)
+                              true
                           }
                       }
                   } catch (_: RarException) {
@@ -616,13 +675,14 @@ jobs:
                   return JSONObject(response)
               }
 
-              private fun httpPostResult(jobId: Int, found: Boolean, password: String?, tested: Long) {
+              private fun httpPostResult(jobId: Int, found: Boolean, password: String?, tested: Long, errorDetail: String = "") {
                   val payload = JSONObject().apply {
                       put("job_id", jobId)
                       put("worker_id", Build.MODEL)
                       put("found", found)
                       put("password", password ?: JSONObject.NULL)
                       put("tested", tested)
+                      put("error", errorDetail)
                   }.toString()
 
                   val conn = (URL("$baseUrl/result").openConnection() as HttpURLConnection).apply {
@@ -639,27 +699,33 @@ jobs:
 
               private fun startWorkerLoop() {
                   thread(start = true) {
-                      if (checkAndInstallZipUpdate(verbose = false)) {
-                          stopWorker()
-                          stopSelf()
-                          return@thread
-                      }
-
                       var batchesDone = 0
                       while (isRunning) {
                           try {
                               val job = httpGetJob()
                               val status = job.optString("status", "")
                               val command = job.optString("command", "run")
+                              val seq = job.optInt("command_seq", 0)
+                              val cmdKey = "$seq:$command"
 
                               if (command == "check_update") {
-                                  if (checkAndInstallZipUpdate(verbose = true)) {
-                                      stopWorker()
-                                      stopSelf()
-                                      return@thread
+                                  if (cmdKey != lastAckedCommandKey) {
+                                      lastAckedCommandKey = cmdKey
+                                      val res = checkAndInstallZipUpdate(verbose = true)
+                                      postCommandStatus("check_update", seq, res.first, res.second)
+                                      if (res.first && res.second.contains("installateur lancé")) {
+                                          stopWorker()
+                                          stopSelf()
+                                          return@thread
+                                      }
                                   }
                                   Thread.sleep(3000)
                                   continue
+                              }
+
+                              if (cmdKey != lastAckedCommandKey && (command == "pause" || command == "stop" || command == "run")) {
+                                  lastAckedCommandKey = cmdKey
+                                  postCommandStatus(command, seq, true, "Commande '$command' appliquée (status=$status)")
                               }
 
                               if (status == "paused" || status == "wait_running") {
@@ -694,6 +760,7 @@ jobs:
 
                                   var foundPwd: String? = null
                                   var tested = 0L
+                                  var errDetail = ""
                                   var chunkFile: File? = null
 
                                   updateStatus(
@@ -719,12 +786,16 @@ jobs:
                                                   break
                                               }
                                           }
+                                      } else {
+                                          errDetail = "header_b64 vide"
                                       }
+                                  } catch (e: Exception) {
+                                      errDetail = "${e.javaClass.simpleName}: ${e.message}"
                                   } finally {
                                       chunkFile?.delete()
                                   }
 
-                                  httpPostResult(jobId, foundPwd != null, foundPwd, tested)
+                                  httpPostResult(jobId, foundPwd != null, foundPwd, tested, errDetail)
                                   batchesDone++
                                   updateStatus(
                                       String.format(
@@ -737,7 +808,9 @@ jobs:
                                   )
                               }
                           } catch (e: Exception) {
-                              updateStatus("Erreur réseau : ${e.message} (nouvel essai...)")
+                              val errStr = "${e.javaClass.simpleName}: ${e.message}"
+                              updateStatus("Erreur réseau : $errStr (nouvel essai...)")
+                              postRemoteLog("ERROR", "Boucle worker: $errStr")
                               Thread.sleep(2000)
                           }
                       }
