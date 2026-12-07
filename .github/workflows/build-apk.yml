@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 env:
-  APP_VERSION_CODE: 14
-  APP_VERSION_NAME: "0.14-poc"
+  APP_VERSION_CODE: 15
+  APP_VERSION_NAME: "0.15-poc"
 
 jobs:
   build:
@@ -405,7 +405,7 @@ jobs:
 
               var pos = 8
               while (pos + 5 < data.size) {
-                  pos += 4
+                  pos += 4  // CRC32 du header
                   val hs = readVint(data, pos) ?: return null
                   val headerSize = hs.first
                   val headerStart = hs.second
@@ -435,11 +435,13 @@ jobs:
                   }
 
                   if (headerType == 4L) {
-                      val available = headerEnd - p - extraSize.toInt()
-                      if (available < 17) return null
-                      val salt = data.copyOfRange(p, p + 16)
-                      val lg2 = data[p + 16].toInt() and 0xFF
-                      if (available < 25) return Rar5PswInfo(salt, lg2, ByteArray(0))
+                      // HEAD_ENCRYPTION body: HashKey(vint) Lg2Count(1) Salt(16) PswCheck(8) CheckValue(8)
+                      val hk = readVint(data, p) ?: return null
+                      p = hk.second
+                      if (p + 1 + 16 + 8 > headerEnd) return null
+                      val lg2 = data[p].toInt() and 0xFF
+                      if (lg2 < 1 || lg2 > 30) return null
+                      val salt = data.copyOfRange(p + 1, p + 17)
                       val pswCheck = data.copyOfRange(p + 17, p + 25)
                       return Rar5PswInfo(salt, lg2, pswCheck)
                   }
