@@ -11,8 +11,7 @@ permissions:
 env:
   APP_VERSION_CODE: 6
   APP_VERSION_NAME: "0.6-poc"
-permissions: 
-  contents: write.
+
 jobs:
   build:
     runs-on: ubuntu-latest
